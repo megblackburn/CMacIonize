@@ -68,7 +68,6 @@
 #include "SimulationBox.hpp"
 #include "SourceDiscretePhotonTaskContext.hpp"
 #include "SourceDiscreteDiffusePhotonTaskContext.hpp"
-#include "SourceDiscreteDiffuseHeliumPhotonTaskContext.hpp"
 #include "TaskQueue.hpp"
 #include "TemperatureCalculator.hpp"
 #include "TimeLine.hpp"
@@ -776,23 +775,6 @@ void TaskBasedRadiationHydrodynamicsSimulation::add_command_line_parameters(
 }
 
 
-// ----------------------------- //
-// ----- HELPFUL FUNCTIONS -----//
-
-auto calculate_E2_fast = [](const double tau) -> double {
-    if (tau <= 1.0) {
-
-        return 1.0 + tau * (std::log(tau) + 0.57721566 - 1.0) 
-               - 0.5 * (tau * tau) + (tau * tau * tau) / 6.0;
-    } else {
- 
-        double numerator = tau * (tau + 2.334733) + 0.250621;
-        double denominator = tau * (tau + 3.330657) + 1.681534;
-        return (std::exp(-tau) / tau) * (numerator / denominator);
-    }
-};
-
-
 /**
  * @brief Apply the cooling to the given cell over the given time step.
  *
@@ -825,7 +807,8 @@ inline static void get_thermal_gain_loss(double &gain, double &loss,
                               const LineCoolingTable *line_cooling_table,
                               CollisionalRates &collisional_rates,
                               double abund[LINECOOLINGDATA_NUMELEMENTS], double AHe,
-                              const RadiativeCoolingHandler *radiative_cooling, bool use_cooling_tables, bool diffuse_field_present, double j_weight){
+                              const RadiativeCoolingHandler *radiative_cooling, bool use_cooling_tables,
+                              bool diffuse_field_present, double j_weight, double total_dt, const bool include_shock_diffuse_photons){
 
 
 double temp = ionization_variables.get_temperature();
@@ -943,7 +926,6 @@ if (_do_FUV_heating) {
     double gff = 1.1 + 0.34 * std::exp(-c * c / 3.0);
 
     // Recombination:
-
     const double lam_H = 315614.0 / temp;
     double Lhp = 3.435e-43 * nenhp * temp * std::pow(lam_H, 1.970) /
                  std::pow(1.0 + std::pow(lam_H / 2.250, 0.376), 3.720);
@@ -951,13 +933,11 @@ if (_do_FUV_heating) {
       Lhp = 1.778e-42 * nenhp * temp * std::pow(lam_H, 1.965) /
             std::pow(1.0 + std::pow(lam_H / 0.541, 0.502), 2.697);
     }
-
 #ifdef HAS_HELIUM
     // He+ Recombination:
     const double hepp = std::max(0.0, 1.0 - he0 - hep);
     const double nenhepp = ne * hepp * n * AHe;
     double Lhep = 1.55e-39 * nenhep * std::pow(temp, 0.3647);
-
     if (diffuse_field_present) {
       const double T4 = temp * 1.e-4;
       const double alpha_1_He = 1.54e-13 * std::pow(T4, -0.486) * 1.e-6; // Hummer & Storey (1998) & Benjamin et al 1999
@@ -966,7 +946,6 @@ if (_do_FUV_heating) {
       const double E_kin_1s = 1.04 * kB * temp; 
       Lhep += E_kin_1s * alpha_1_He * nenhep; 
     }
-
     // He++ Recombination:
     // always case B as no recombination emission tracked
     const double T_hepp = 0.25 * temp;
@@ -974,28 +953,54 @@ if (_do_FUV_heating) {
                          (5.914 - 0.5 * std::log(T_hepp) + 0.01184 * std::cbrt(T_hepp));
 
     // He+ & He0 collisional excitation cooling (Black (1981) & Cen (1992))
-
-    const double lambda_Heplus = 5.54e-30 * std::pow(temp, -0.397) *
+    const double lambda_Hep = 5.54e-30 * std::pow(temp, -0.397) *
                                  std::exp(-473638.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
-     const double lambda_He0 = 9.38e-35 * sqrtT *
+    const double lambda_He0 = 9.38e-35 * sqrtT *
                               std::exp(-285335.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
-    const double loss_Hep_coll_ex = lambda_Heplus * ne * (hep * n * AHe);
+    const double loss_Hep_coll_ex = lambda_Hep * ne * (hep * n * AHe);
     const double loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
 
     double h_he_loss = 1.42e-40 * gff * sqrtT * (nenhp + nenhep + 4.0 * nenhepp) +
                        Lhp + Lhep + Lhepp + loss_Hep_coll_ex + loss_He0_coll_ex;
+
+    if (include_shock_diffuse_photons) {
+      // Accumulate the diffuse ionizing photon rates from collisional excitation (He+ & He0) 
+      const double hep_photon_number = 1.105 * total_dt * loss_Hep_coll_ex / (6.5385e-18) / inverse_volume; // photons s^-1
+      const double he0_photon_number = total_dt * loss_He0_coll_ex / (3.3998e-18) / inverse_volume; // photons s^-1
+
+      ionization_variables.increment_Hep_excitation_photon_number(hep_photon_number);
+      ionization_variables.increment_He0_excitation_photon_number(he0_photon_number);
+    }
 #else
     double h_he_loss = 1.42e-40 * gff * sqrtT * nenhp + Lhp;
 #endif
 
     // H I Lyman-alpha collisional excitation cooling (Kim et al. 2023 Eq. 42)
+    const double T4_lya = temp * 1.0e-4;
+    const double k12_lya = 5.31e-14 * (std::pow(T4_lya, 0.15) / (1.0 + std::pow(T4_lya / 5.0, 0.65))) *
+                          std::exp(-11.84 / T4_lya);
+    const double E21_lya = 1.634688e-18; // 10.2 eV in Joules
+    h_he_loss += E21_lya * k12_lya * ne * (n * h0);
 
-      const double T4_lya = temp * 1.0e-4;
-      const double k12_lya = 5.31e-14 * (std::pow(T4_lya, 0.15) / (1.0 + std::pow(T4_lya / 5.0, 0.65))) *
-                            std::exp(-11.84 / T4_lya);
-      const double E21_lya = 1.634688e-18; // 10.2 eV in Joules
-
-      h_he_loss += E21_lya * k12_lya * ne * (n * h0);
+    if (include_shock_diffuse_photons) {
+      // Accumulate the diffuse ionizing photon rate from Bremstrahlung 
+      double num_dens_brem = nenhp;
+      #ifdef HAS_HELIUM
+      num_dens_brem += nenhep + 4.0 * nenhepp;
+      #endif
+      const double P_ff = 1.42e-40 * gff * sqrtT * num_dens_brem;
+      const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
+      double minT = 157821.0; // 13.6 eV/kB
+      double maxT = 631286.0; // 54.4 eV/kB
+      const double x1 = minT/temp;
+      const double x2 = maxT/temp;
+      const double E1_x1 = (x1 > 0.0 && x1 < 700.0) ? gsl_sf_expint_E1(x1) : 0.0;
+      const double E1_x2 = (x2 > 0.0 && x2 < 700.0) ? gsl_sf_expint_E1(x2) : 0.0;
+      const double E1_diff = std::max(0.0, E1_x1 - E1_x2);
+        
+      const double bremsstrahlung_photon_number = total_dt * (P_ff / (kB * temp)) * E1_diff / inverse_volume; // photons s^-1
+      ionization_variables.increment_bremsstrahlung_photon_number(bremsstrahlung_photon_number);
+    }
 
     return std::max(0.0, h_he_loss / inverse_volume);
   };
@@ -1111,6 +1116,14 @@ if (_do_FUV_heating) {
           ? std::max(0.0, radiative_cooling->get_cooling_rate(temp) * n * ne / inverse_volume)
           : 0.0;
 
+      if (include_shock_diffuse_photons) {
+        // Accumulate the CIE metal line cooling ionizing photon rate
+        if (w_cie > 0.0001 && radiative_cooling != nullptr) {
+          const double cie_metal_photon_number = total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume; // photons s^-1  
+          ionization_variables.increment_cie_metal_photon_number(cie_metal_photon_number);
+        }
+      }
+
       metal_loss = (1.0 - w_cie) * cool_low + w_cie * cool_high;
 
     } else {
@@ -1131,6 +1144,14 @@ if (_do_FUV_heating) {
           : 0.0;
 
       metal_loss = cool_fs + (1.0 - w_cie) * cool_line + w_cie * cool_cie;
+
+      if (include_shock_diffuse_photons) {
+        // Accumulate the CIE metal line cooling ionizing photon rate
+        if (w_cie > 0.0001 && radiative_cooling != nullptr) {
+          const double cie_metal_photon_number = total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume; // photons s^-1  
+          ionization_variables.increment_cie_metal_photon_number(cie_metal_photon_number);
+        }
+      }
     }
 
     // total loss is then the metal cooling + the H & He contribution
@@ -1173,7 +1194,8 @@ inline static void do_explicit_heat_cool(IonizationVariables &ionization_variabl
                               LineCoolingData &line_cooling_data,
                               const LineCoolingTable *line_cooling_table,
                               CollisionalRates &collisional_rates,
-                              Abundances &abundances, bool use_cooling_tables, const bool _do_FUV_heating, const bool _attenuate_FUV_heating, const double fuv_cell_field_strength, const bool diffuse_field_present, double j_weight) {
+                              Abundances &abundances, bool use_cooling_tables, const bool _do_FUV_heating, const bool _attenuate_FUV_heating,
+                              const double fuv_cell_field_strength, const bool diffuse_field_present, double j_weight, const bool include_shock_diffuse_photons) {
 
 
   double rho = hydro_variables.get_primitives_density();
@@ -1291,7 +1313,7 @@ while (clock < total_dt) {
 
   get_thermal_gain_loss(gain, loss, ionization_variables, inverse_volume, _do_FUV_heating, _attenuate_FUV_heating, fuv_cell_field_strength,
                               line_cooling_data, line_cooling_table, collisional_rates, abund, AHe,
-                              radiative_cooling, use_cooling_tables, diffuse_field_present, j_weight);
+                              radiative_cooling, use_cooling_tables, diffuse_field_present, j_weight, total_dt, include_shock_diffuse_photons);
 
   
   if (!std::isfinite(gain) || !std::isfinite(loss)){
@@ -1761,6 +1783,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
   const bool _diffuse_field_present = _diffuse_field_flag || _time_dependent_diffuse_field_flag; 
 
+  const bool _include_shock_diffuse_photons = params->get_value< bool >(
+      "TaskBasedRadiationHydrodynamicsSimulation:include shock diffuse photons", false);
+
 
   const bool _skip_hydro_step = params->get_value< bool >(
       "TaskBasedRadiationHydrodynamicsSimulation:skip hydro step", false);
@@ -2097,6 +2122,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
   HydrogenDiffusePhotonSourceDistribution *hydrogendiffusesourcedistribution = nullptr;
   HeliumDiffusePhotonSourceDistribution *heliumdiffusesourcedistribution = nullptr;
+  CombinedDiffuseSources *combinedsourcedistribution = nullptr;
 
   if (_time_dependent_diffuse_field_flag) {
     if (restart_reader == nullptr) {
@@ -2114,6 +2140,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           HeliumDiffusePhotonSourceDistributionFactory::restart(*restart_reader, *recombination_rates, *cross_sections, abundances, log);
       #endif
     }
+    combinedsourcedistribution = new CombinedDiffuseSources(*cross_sections, radiative_cooling);
   } else {
     if (restart_reader != nullptr) {
       cmac_warning("Restart file contains diffuse photon source distribution, but "
@@ -2281,68 +2308,64 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   }
 
   // mgb 24.09.2026 - Addition of diffuse photon field luminosity
-  
-  if (sourcedistribution == nullptr && hydrogendiffusesourcedistribution == nullptr && heliumdiffusesourcedistribution == nullptr) { 
-    // NO DIFFUSE FIELD OR STELLAR FIELD
+  const bool has_diffuse = (combinedsourcedistribution != nullptr);
 
-    std::cout<< "No stellar or diffuse photon sources provided." << std::endl;
+  if (sourcedistribution == nullptr && !has_diffuse) {
+    // NO DIFFUSE FIELD OR STELLAR FIELD
+    std::cout << "No stellar or diffuse photon sources provided." << std::endl;
 
     temperature_calculator = new TemperatureCalculator(
         0.0, abundances, line_cooling_data,
-        *recombination_rates, charge_transfer_rates, collisional_rates,radiative_cooling, *params, log);
+        *recombination_rates, charge_transfer_rates, collisional_rates,
+        radiative_cooling, *params, log);
 
-  } else if (sourcedistribution != nullptr && hydrogendiffusesourcedistribution == nullptr && heliumdiffusesourcedistribution == nullptr) {
+  } else if (sourcedistribution != nullptr && !has_diffuse) {
     // NO DIFFUSE FIELD
+    std::cout << "No time dependent diffuse photon sources provided." << std::endl;
 
-    std::cout<< "No time dependent diffuse photon sources provided."  << std::endl;
     temperature_calculator = new TemperatureCalculator(
         sourcedistribution->get_total_luminosity(), abundances, line_cooling_data,
-        *recombination_rates, charge_transfer_rates, collisional_rates,radiative_cooling, *params, log);
+        *recombination_rates, charge_transfer_rates, collisional_rates,
+        radiative_cooling, *params, log);
 
-  } else if (sourcedistribution == nullptr && (hydrogendiffusesourcedistribution != nullptr || heliumdiffusesourcedistribution != nullptr)) {
-    // NO STELLAR FIELD
-
-    std::cout<< "No stellar photon sources provided." << std::endl;
-    bool hydrogen_diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, 0);
-    double diffuse_luminosity = 0.;
-    if (hydrogen_diffuse_updated) {
-      diffuse_luminosity = hydrogendiffusesourcedistribution->get_total_diffuse_luminosity();
-    }
-    #ifdef HAS_HELIUM
-    bool helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, 0);
-    if (helium_diffuse_updated) {
-       diffuse_luminosity += heliumdiffusesourcedistribution->get_total_diffuse_luminosity();
-    }
-    #endif  
-
-    temperature_calculator = new TemperatureCalculator(
-        diffuse_luminosity, abundances, line_cooling_data,
-        *recombination_rates, charge_transfer_rates, collisional_rates,radiative_cooling, *params, log);
-        
   } else {
-    // BOTH STELLAR AND DIFFUSE FIELD
-    std::cout<< "Both stellar and diffuse photon sources provided. "  << std::endl;
+    // DIFFUSE FIELD PRESENT (WITH OR WITHOUT STELLAR FIELD)
 
-    bool hydrogen_diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, 0);
-    std::cout<<" Hydrogen diffuse updated: " << hydrogen_diffuse_updated << std::endl;
-    double diffuse_luminosity = 0.;
-    if (hydrogen_diffuse_updated) {
-
-      diffuse_luminosity = hydrogendiffusesourcedistribution->get_total_diffuse_luminosity();
-      std::cout<<" Hydrogen diffuse luminosity: " << diffuse_luminosity << std::endl;
+    if (hydrogendiffusesourcedistribution != nullptr) {
+      hydrogendiffusesourcedistribution->update(grid_creator, 0.0);
     }
     #ifdef HAS_HELIUM
-    bool helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, 0);
-    if (helium_diffuse_updated) {
-       diffuse_luminosity += heliumdiffusesourcedistribution->get_total_diffuse_luminosity();
+    if (heliumdiffusesourcedistribution != nullptr) {
+      heliumdiffusesourcedistribution->update(grid_creator, 0.0);
     }
-    #endif  
+    #endif
 
-    temperature_calculator = new TemperatureCalculator(
-        sourcedistribution->get_total_luminosity()+diffuse_luminosity, abundances, line_cooling_data,
-        *recombination_rates, charge_transfer_rates, collisional_rates,radiative_cooling, *params, log);
+    combinedsourcedistribution->build_combined_sources(
+        hydrogendiffusesourcedistribution,
+        heliumdiffusesourcedistribution,
+        grid_creator,
+        0.0);
 
+   const double diffuse_luminosity =
+        combinedsourcedistribution->get_total_diffuse_luminosity();
+
+    if (sourcedistribution == nullptr) {
+      std::cout << "No stellar photon sources provided." << std::endl;
+      temperature_calculator = new TemperatureCalculator(
+          diffuse_luminosity, abundances, line_cooling_data,
+          *recombination_rates, charge_transfer_rates, collisional_rates,
+          radiative_cooling, *params, log);
+    } else {
+      std::cout << "Both stellar and diffuse photon sources provided." << std::endl;
+      std::cout << " Combined diffuse luminosity: " << diffuse_luminosity << std::endl;
+      temperature_calculator = new TemperatureCalculator(
+          sourcedistribution->get_total_luminosity() + diffuse_luminosity,
+          abundances, line_cooling_data,
+          *recombination_rates, charge_transfer_rates, collisional_rates,
+          radiative_cooling, *params, log);
+    }
   }
+
 
   galactic_shearing_box.validate_boundaries(
       simulation_box.get_periodicity(), *grid_creator);
@@ -2587,16 +2610,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(_restart_iteration), _restart_time);
           }
-      if (hydrogendiffusesourcedistribution != nullptr) {
-        hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                writer->get_snapshot_filename(_restart_iteration), _restart_time);
-          }
-      #ifdef HAS_HELIUM
-      if (heliumdiffusesourcedistribution != nullptr) {
-        heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                writer->get_snapshot_filename(_restart_iteration), _restart_time);
-          }
-      #endif
+      if (combinedsourcedistribution != nullptr) {
+        combinedsourcedistribution->write_snapshot_diffuse_metadata(
+            writer->get_snapshot_filename(_restart_iteration), _restart_time);
+      }
       if (statistics != nullptr) {
         statistics->write_snapshot_photon_statistics(
                 writer->get_snapshot_filename(_restart_iteration));
@@ -2608,16 +2625,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         sourcedistribution->write_snapshot_metadata(
             writer->get_snapshot_filename(0), 0.);
       }
-      if (hydrogendiffusesourcedistribution != nullptr) {
-        hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
+      if (combinedsourcedistribution != nullptr) {
+        combinedsourcedistribution->write_snapshot_diffuse_metadata(
             writer->get_snapshot_filename(0), 0.);
       }
-      #ifdef HAS_HELIUM
-      if (heliumdiffusesourcedistribution != nullptr) {
-        heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
-            writer->get_snapshot_filename(0), 0.);
-      }
-      #endif
       if (statistics != nullptr) {
         statistics->write_snapshot_photon_statistics(
             writer->get_snapshot_filename(0));
@@ -2678,23 +2689,21 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     // set the copy level off all subgrids containing a source to the given
     // parameter value (for now)
 
-    // DISCRETE STELLAR SOURCES
+    // DISCRETE STELLAR SOURCES (unchanged)
     {
-      photonsourcenumber_t number_of_sources;
+      photonsourcenumber_t number_of_sources =
+          (sourcedistribution == nullptr)
+              ? 0
+              : sourcedistribution->get_number_of_sources();
 
-      if (sourcedistribution == nullptr) {
-        number_of_sources = 0;
-      } else {
-        number_of_sources =
-            sourcedistribution->get_number_of_sources();
-      }
       for (photonsourcenumber_t isource = 0; isource < number_of_sources;
            ++isource) {
         const CoordinateVector<> position =
             sourcedistribution->get_position(isource);
         if (!simulation_box.get_box().inside(position)) {
           if (log) {
-            log->write_warning("Ignoring photon source outside the simulation box.");
+            log->write_warning(
+                "Ignoring photon source outside the simulation box.");
           }
           continue;
         }
@@ -2703,23 +2712,22 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         levels[gridit.get_index()] = source_copy_level;
       }
     }
-    // DIFFUSE FIELD SOURCES
-    {
-      photonsourcenumber_t number_of_diffuse_H_sources;
 
-      if (hydrogendiffusesourcedistribution == nullptr) {
-        number_of_diffuse_H_sources = 0;
-      } else {
-        number_of_diffuse_H_sources =
-            hydrogendiffusesourcedistribution->get_number_of_diffuse_sources();
-      }
-      for (photonsourcenumber_t diffuse_isource = 0; diffuse_isource < number_of_diffuse_H_sources;
-           ++diffuse_isource) {
+    // COMBINED DIFFUSE FIELD SOURCES (H + He + Shock)
+    {
+      photonsourcenumber_t number_of_diffuse_sources =
+          (combinedsourcedistribution == nullptr)
+              ? 0
+              : combinedsourcedistribution->get_number_of_diffuse_sources();
+
+      for (photonsourcenumber_t diffuse_isource = 0;
+           diffuse_isource < number_of_diffuse_sources; ++diffuse_isource) {
         const CoordinateVector<> diffuse_position =
-            hydrogendiffusesourcedistribution->get_diffuse_position(diffuse_isource);
+            combinedsourcedistribution->get_diffuse_position(diffuse_isource);
         if (!simulation_box.get_box().inside(diffuse_position)) {
           if (log) {
-            log->write_warning("Ignoring diffuse photon source outside the simulation box.");
+            log->write_warning(
+                "Ignoring diffuse photon source outside the simulation box.");
           }
           continue;
         }
@@ -2728,34 +2736,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         levels[gridit.get_index()] = source_copy_level;
       }
     }
-
-
-    #ifdef HAS_HELIUM
-    {
-      photonsourcenumber_t number_of_diffuse_He_sources;
-
-      if (heliumdiffusesourcedistribution == nullptr) {
-        number_of_diffuse_He_sources = 0;
-      } else {
-        number_of_diffuse_He_sources =
-            heliumdiffusesourcedistribution->get_number_of_diffuse_sources();
-      }
-      for (photonsourcenumber_t diffuse_isource = 0; diffuse_isource < number_of_diffuse_He_sources;
-           ++diffuse_isource) {
-        const CoordinateVector<> diffuse_position =
-            heliumdiffusesourcedistribution->get_diffuse_position(diffuse_isource);
-        if (!simulation_box.get_box().inside(diffuse_position)) {
-          if (log) {
-            log->write_warning("Ignoring diffuse photon source outside the simulation box.");
-          }
-          continue;
-        }
-        DensitySubGridCreator< HydroDensitySubGrid >::iterator gridit =
-            grid_creator->get_subgrid(diffuse_position);
-        levels[gridit.get_index()] = source_copy_level;
-      }
-    }
-    #endif
 
     // impose copy restrictions
     {
@@ -2898,8 +2878,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
       if (radiation_due) ++hydro_lastrad;
       refresh_chemistry_radiation = false;
 
-    if(sourcedistribution != nullptr) {
-   //   log->write_status("Getting Total Luminosity: ", sourcedistribution->get_total_luminosity());
+    if(sourcedistribution != nullptr || combinedsourcedistribution != nullptr) {
 
     const double stellar_luminosity = sourcedistribution->get_total_luminosity();
 
@@ -2942,11 +2921,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     }
 
 
-    if (stellar_luminosity > 0.  && has_active_source) {
-
+    if (has_active_source) {
+      // Time-dependent ionization with a time-dependent diffuse field component
       if (_time_dependent_diffuse_field_flag) {
           time_logger.start("radiation transfer");
-
           const double t0 = omp_get_wtime();
           std::cout<<"Starting radiation transfer at time = " << t0 << std::endl;
 
@@ -2957,14 +2935,11 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   #pragma omp parallel default(shared)
   #endif
             // STORE A COPY OF THE TIMESTEPS ORIGINAL IONIZATION STRUCTURE 
-
             while (igrid.value() < grid_creator->number_of_original_subgrids()) {
               const size_t this_igrid = igrid.post_increment();
               if (this_igrid < grid_creator->number_of_original_subgrids()) {
                 HydroDensitySubGrid &subgrid =
                     *grid_creator->get_subgrid(this_igrid);
-
-                  
                   for (auto cellit = subgrid.begin(); cellit != subgrid.end();
                     ++cellit) {
                     if (_throttle_ion_state || _time_dependent_ionization) {
@@ -2976,22 +2951,16 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                   }
                   subgrid.update_ionization_variables(hydro,
                                                     maximum_neutral_fraction); 
-
               }
             }
             stop_parallel_timing_block();
           }
-
-
           // START OF ITERATION LOOP
           for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
-
-            
 
             if (log) {
               log->write_status("Starting loop ", iloop, ".");
             }
-
             worktimer.start();
 
             // reset the diffuse field variables
@@ -3015,99 +2984,85 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               stop_parallel_timing_block();
             }
 
-            
-
             // UPDATE DIFFUSE SOURCES FOR NEXT ITERATION
 
             bool diffuse_updated = false;
             if (hydrogendiffusesourcedistribution != nullptr) {
-              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, actual_timestep);
+              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
             }
-
-
             bool helium_diffuse_updated = false;
             if (heliumdiffusesourcedistribution != nullptr) {
-              helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, actual_timestep);
+              helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            }
+
+            if (combinedsourcedistribution != nullptr) {
+              combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
+            }
+
+            // update subgrid copies
+            std::vector< uint_fast8_t > levels(
+                grid_creator->number_of_original_subgrids(), 0);
+
+            if (sourcedistribution != nullptr) {
+              const photonsourcenumber_t number_of_sources =
+                  sourcedistribution->get_number_of_sources();
+              for (photonsourcenumber_t isource = 0; isource < number_of_sources;
+                   ++isource) {
+                const CoordinateVector<> position =
+                    sourcedistribution->get_position(isource);
+                if (!simulation_box.get_box().inside(position)) {
+                  if (log) {
+                    log->write_warning(
+                        "Ignoring photon source outside the simulation box.");
+                  }
+                  continue;
+                }
+                DensitySubGridCreator< HydroDensitySubGrid >::iterator gridit =
+                    grid_creator->get_subgrid(position);
+                levels[gridit.get_index()] = source_copy_level;
+              }
+            }
+
+            // COMBINED DIFFUSE SUBGRIDS (H + He + Shock)
+            if (combinedsourcedistribution != nullptr) {
+              const photonsourcenumber_t number_of_diffuse =
+                  combinedsourcedistribution->get_number_of_diffuse_sources();
+              for (photonsourcenumber_t isource_d = 0;
+                   isource_d < number_of_diffuse; ++isource_d) {
+                const size_t diffuse_subgrid_index =
+                    combinedsourcedistribution->get_diffuse_subgrid_index(isource_d);
+                levels[diffuse_subgrid_index] = source_copy_level;
+              }
             }
 
 
-
-              // update subgrid copies
-              std::vector< uint_fast8_t > levels(
-                  grid_creator->number_of_original_subgrids(), 0);
-
-              if (sourcedistribution != nullptr) {
-                const photonsourcenumber_t number_of_sources =
-                    sourcedistribution->get_number_of_sources();
-                for (photonsourcenumber_t isource = 0; isource < number_of_sources;
-                    ++isource) {
-                  const CoordinateVector<> position =
-                      sourcedistribution->get_position(isource);
-                  if (!simulation_box.get_box().inside(position)) {
-                    if (log) {
-                      log->write_warning(
-                          "Ignoring photon source outside the simulation box.");
-                    }
-                    continue;
-                  }
-                  DensitySubGridCreator< HydroDensitySubGrid >::iterator gridit =
-                      grid_creator->get_subgrid(position);
-                  levels[gridit.get_index()] = source_copy_level;
-                }
+            // impose copy restrictions
+            {
+              uint_fast8_t max_level = 0;
+              const size_t levelsize = levels.size();
+              for (size_t i = 0; i < levelsize; ++i) {
+                max_level = std::max(max_level, levels[i]);
               }
 
-
-
-
-              // DIFFUSE SUBGRIDS
-
-              if (hydrogendiffusesourcedistribution != nullptr) {
-                const photonsourcenumber_t number_of_diffuse = hydrogendiffusesourcedistribution->get_number_of_diffuse_sources();
-                for (photonsourcenumber_t isource_d = 0; isource_d < number_of_diffuse; ++isource_d) {
-                  const size_t diffuse_subgrid_index =
-                      hydrogendiffusesourcedistribution->get_diffuse_subgrid_index(isource_d);
-                  levels[diffuse_subgrid_index] = source_copy_level;
-                }
-              }
-
-              if (heliumdiffusesourcedistribution != nullptr) {
-                const photonsourcenumber_t number_of_helium_diffuse = heliumdiffusesourcedistribution->get_number_of_diffuse_sources();
-                for (photonsourcenumber_t isource_h = 0; isource_h < number_of_helium_diffuse; ++isource_h) {
-                  const size_t helium_diffuse_subgrid_index =
-                      heliumdiffusesourcedistribution->get_diffuse_subgrid_index(isource_h);
-                  levels[helium_diffuse_subgrid_index] = source_copy_level;
-                }
-              }
-
-
-
-              // impose copy restrictions
-              {
-                uint_fast8_t max_level = 0;
-                const size_t levelsize = levels.size();
+              size_t ngbs[6];
+              while (max_level > 0) {
                 for (size_t i = 0; i < levelsize; ++i) {
-                  max_level = std::max(max_level, levels[i]);
-                }
-
-                size_t ngbs[6];
-                while (max_level > 0) {
-                  for (size_t i = 0; i < levelsize; ++i) {
-                    if (levels[i] == max_level) {
-                      const uint_fast8_t numngbs =
-                          grid_creator->get_neighbours(i, ngbs);
-                      for (uint_fast8_t ingb = 0; ingb < numngbs; ++ingb) {
-                        const size_t ngbi = ngbs[ingb];
-                        if (levels[ngbi] < levels[i] - 1) {
-                          levels[ngbi] = levels[i] - 1;
-                        }
+                  if (levels[i] == max_level) {
+                    const uint_fast8_t numngbs =
+                        grid_creator->get_neighbours(i, ngbs);
+                    for (uint_fast8_t ingb = 0; ingb < numngbs; ++ingb) {
+                      const size_t ngbi = ngbs[ingb];
+                      if (levels[ngbi] < levels[i] - 1) {
+                        levels[ngbi] = levels[i] - 1;
                       }
                     }
                   }
-                  --max_level;
                 }
+                --max_level;
               }
-              grid_creator->update_copies(levels);
-              // update copies
+            }
+            grid_creator->update_copies(levels);
+            // update copies
             grid_creator->update_copy_properties();
 
 
@@ -3163,204 +3118,156 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             // UPDATE LUMINOSITIES & PHOTON WEIGHTS FROM DIFFUSE FIELD UPDATE 
 
-            size_t stellar_packets = 0;
-            size_t diffuse_H_packets = 0;
-            size_t diffuse_He_packets = 0;
+            const double combined_diffuse_luminosity =
+                (combinedsourcedistribution != nullptr)
+                    ? combinedsourcedistribution->get_total_diffuse_luminosity()
+                    : 0.0;
+
+            const double total_system_luminosity =
+                stellar_luminosity + combined_diffuse_luminosity;
 
 
-            double diffuse_H_luminosity = hydrogendiffusesourcedistribution != nullptr ?
-                hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() : 0.0;
-            double diffuse_He_luminosity = heliumdiffusesourcedistribution != nullptr ?
-                heliumdiffusesourcedistribution->get_total_diffuse_luminosity() : 0.0;
+              if (combined_diffuse_luminosity > stellar_luminosity) {
+                std::cout << "WARNING: Combined diffuse luminosity (" << combined_diffuse_luminosity
+                          << " s^-1) > Stellar luminosity (" << stellar_luminosity
+                          << " s^-1) at t = " << current_time << " s:\n"
+                          << "  H_rec   = " << combinedsourcedistribution->get_total_H_luminosity() << " s^-1\n"
+                          << "  He_rec  = " << combinedsourcedistribution->get_total_He_luminosity() << " s^-1\n"
+                          << "  Metal   = " << combinedsourcedistribution->get_total_metal_luminosity() << " s^-1\n"
+                          << "  He+_col = " << combinedsourcedistribution->get_total_Hep_luminosity() << " s^-1\n"
+                          << "  He0_col = " << combinedsourcedistribution->get_total_He0_luminosity() << " s^-1\n"
+                          << "  FF      = " << combinedsourcedistribution->get_total_ff_luminosity() << " s^-1"
+                          << std::endl;
+              }
+            
 
-            double total_system_luminosity = stellar_luminosity + diffuse_H_luminosity + diffuse_He_luminosity;
 
             temperature_calculator->update_luminosity(total_system_luminosity);
 
+            size_t stellar_packets = 0;
+            size_t diffuse_packets = 0;
 
-            double stellar_weight = stellar_luminosity / total_system_luminosity;
-            double diffuse_H_weight = diffuse_H_luminosity / total_system_luminosity;
-            stellar_packets = static_cast<size_t>(numphoton * stellar_weight);
-            diffuse_H_packets = static_cast<size_t>(numphoton * diffuse_H_weight);
+            if (total_system_luminosity > 0.0) {
+              const double stellar_weight =
+                  stellar_luminosity / total_system_luminosity;
+              stellar_packets = static_cast< size_t >(numphoton * stellar_weight);
 
-            if (diffuse_He_luminosity > 0.) {
-              diffuse_He_packets = numphoton - stellar_packets - diffuse_H_packets;
-            } else if (diffuse_H_luminosity > 0.) {
-              diffuse_H_packets = numphoton - stellar_packets;
+              if (combined_diffuse_luminosity > 0.0) {
+                diffuse_packets = numphoton - stellar_packets;
+              } else {
+                stellar_packets = numphoton;
+              }
             }
           
 
-          log->write_status("Stellar Luminosity: ", stellar_luminosity, " Diffuse Hydrogen Luminosity: ", diffuse_H_luminosity, " Diffuse Helium Luminosity: ", diffuse_He_luminosity, " Total Luminosity: ", total_system_luminosity);
+            log->write_status("Stellar Luminosity: ", stellar_luminosity,
+                                          " Combined Diffuse (H+He+Shock) Luminosity: ",
+                                          combined_diffuse_luminosity,
+                                          " Total Luminosity: ", total_system_luminosity);
+            using DistributedSourceType =
+                DistributedPhotonSource< HydroDensitySubGrid,
+                                         DensitySubGridCreator< HydroDensitySubGrid > >;
 
-          // DISTRIBUTE STELLAR PHOTON SOURCES
+            std::unique_ptr< DistributedSourceType > stellar_photon_source;
+            std::unique_ptr< DistributedSourceType > diffuse_photon_source;
+            std::vector< DiffusePhotonBatch > diffuse_batches;
 
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > stellar_photon_source( 
-              stellar_packets, *sourcedistribution, *grid_creator);
+            // 1. DISTRIBUTE & DISPATCH STELLAR SOURCE PHOTONS (if active)
+            if (sourcedistribution != nullptr && stellar_packets > 0) {
+              stellar_photon_source.reset(
+                  new DistributedSourceType(stellar_packets, *sourcedistribution,
+                                            *grid_creator));
 
-          // DISTRIBUTE DIFFUSE PHOTON SOURCES
-
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > diffuse_photon_source(
-              diffuse_H_packets, *hydrogendiffusesourcedistribution, *grid_creator);
-
-          #ifdef HAS_HELIUM
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > helium_diffuse_photon_source(
-              diffuse_He_packets, *heliumdiffusesourcedistribution, *grid_creator);
-          #endif
-
-          // PROCESS & DISPATCH STELLAR SOURCE PHOTONS
-
-            size_t number_of_stellar_photons_done = 0;
-            while (number_of_stellar_photons_done < stellar_packets) {
-              for (size_t isrc = 0; isrc < stellar_photon_source.get_number_of_sources();
-                  ++isrc) {
-
-                const size_t number_of_photons_this_batch =
-                    stellar_photon_source.get_photon_batch(isrc, PHOTONBUFFER_SIZE);
-                if (number_of_photons_this_batch > 0) {
-                  const size_t new_task = tasks->get_free_element();
-                  (*tasks)[new_task].set_type(TASKTYPE_SOURCE_DISCRETE_PHOTON);
-                  (*tasks)[new_task].set_subgrid(isrc);
-                  (*tasks)[new_task].set_buffer(number_of_photons_this_batch);
-                  pending_photon_tasks.pre_increment();
-                  shared_queue->add_task(new_task);
-                  number_of_stellar_photons_done += number_of_photons_this_batch;
+              size_t number_of_stellar_photons_done = 0;
+              while (number_of_stellar_photons_done < stellar_packets) {
+                for (size_t isrc = 0;
+                     isrc < stellar_photon_source->get_number_of_sources();
+                     ++isrc) {
+                  const size_t number_of_photons_this_batch =
+                      stellar_photon_source->get_photon_batch(isrc,
+                                                              PHOTONBUFFER_SIZE);
+                  if (number_of_photons_this_batch > 0) {
+                    const size_t new_task = tasks->get_free_element();
+                    (*tasks)[new_task].set_type(TASKTYPE_SOURCE_DISCRETE_PHOTON);
+                    (*tasks)[new_task].set_subgrid(isrc);
+                    (*tasks)[new_task].set_buffer(number_of_photons_this_batch);
+                    pending_photon_tasks.pre_increment();
+                    shared_queue->add_task(new_task);
+                    number_of_stellar_photons_done += number_of_photons_this_batch;
+                  }
                 }
               }
-            }
-            cmac_assert(number_of_stellar_photons_done == stellar_packets);
-
-          // PROCESS & DISPATCH DIFFUSE SOURCE PHOTONS
-    
-            // HYDROGEN DIFFUSE FIELD SOURCES
-
-            std::map<size_t, std::vector<size_t>> sources_by_subgrid;
-
-            for (size_t source = 0; source < diffuse_photon_source.get_number_of_sources(); ++source) {
-              if (diffuse_photon_source.get_number_of_batches(source, PHOTONBUFFER_SIZE) > 0) {
-                sources_by_subgrid[diffuse_photon_source.get_subgrid(source)].push_back(source);
-              }
+              cmac_assert(number_of_stellar_photons_done == stellar_packets);
             }
 
-            std::vector<DiffusePhotonBatch> diffuse_batches;
-            uint_fast64_t number_of_diffuse_photons_done = 0;
+            // 2. DISTRIBUTE & DISPATCH COMBINED DIFFUSE + SHOCK PHOTONS (if active)
+            if (combinedsourcedistribution != nullptr && diffuse_packets > 0) {
+              diffuse_photon_source.reset(
+                  new DistributedSourceType(diffuse_packets, *combinedsourcedistribution,
+                                            *grid_creator));
 
-            for (const auto &group : sources_by_subgrid) {
-              DiffusePhotonBatch batch;
+              std::map< size_t, std::vector< size_t > > sources_by_subgrid;
 
-              batch.subgrid = group.first;
-              batch.sources.reserve(PHOTONBUFFER_SIZE);
-
-              for (const size_t source : group.second) {
-                while (true) {
-                  const size_t count = diffuse_photon_source.get_photon_batch
-                  (source, PHOTONBUFFER_SIZE - batch.sources.size());
-
-                  if (count == 0) {
-                    break;
-                  }
-
-                  batch.sources.insert(batch.sources.end(), count, source);
-                  number_of_diffuse_photons_done += count;
-
-                  if (batch.sources.size() == PHOTONBUFFER_SIZE) {
-                    diffuse_batches.push_back(std::move(batch));
-                    batch = DiffusePhotonBatch{};
-                    batch.subgrid = group.first;
-                    batch.sources.reserve(PHOTONBUFFER_SIZE);
-                  }
-
+              for (size_t source = 0;
+                   source < diffuse_photon_source->get_number_of_sources();
+                   ++source) {
+                if (diffuse_photon_source->get_number_of_batches(
+                        source, PHOTONBUFFER_SIZE) > 0) {
+                  sources_by_subgrid[diffuse_photon_source->get_subgrid(source)]
+                      .push_back(source);
                 }
               }
-              if (!batch.sources.empty()) {
-                diffuse_batches.push_back(std::move(batch));
+
+              uint_fast64_t number_of_diffuse_photons_done = 0;
+
+              for (const auto &group : sources_by_subgrid) {
+                DiffusePhotonBatch batch;
+                batch.subgrid = group.first;
+                batch.sources.reserve(PHOTONBUFFER_SIZE);
+
+                for (const size_t source : group.second) {
+                  while (true) {
+                    const size_t count = diffuse_photon_source->get_photon_batch(
+                        source, PHOTONBUFFER_SIZE - batch.sources.size());
+
+                    if (count == 0) {
+                      break;
+                    }
+
+                    batch.sources.insert(batch.sources.end(), count, source);
+                    number_of_diffuse_photons_done += count;
+
+                    if (batch.sources.size() == PHOTONBUFFER_SIZE) {
+                      diffuse_batches.push_back(std::move(batch));
+                      batch = DiffusePhotonBatch{};
+                      batch.subgrid = group.first;
+                      batch.sources.reserve(PHOTONBUFFER_SIZE);
+                    }
+                  }
+                }
+                if (!batch.sources.empty()) {
+                  diffuse_batches.push_back(std::move(batch));
+                }
               }
 
-            }
+              if (number_of_diffuse_photons_done != diffuse_packets) {
+                cmac_error("Diffuse photon batching lost assigned packets");
+              }
+              cmac_assert(number_of_diffuse_photons_done == diffuse_packets);
 
-            if (number_of_diffuse_photons_done != diffuse_H_packets) {
-              cmac_error("Diffuse photon batching lost assigned packets");
-            }
-            cmac_assert(number_of_diffuse_photons_done == diffuse_H_packets);
+              for (size_t batch = 0; batch < diffuse_batches.size(); ++batch) {
+                const size_t task_index = tasks->get_free_element();
+                Task &task = (*tasks)[task_index];
 
-            for (size_t batch = 0; batch < diffuse_batches.size(); ++batch) {
-              const size_t task_index = tasks->get_free_element();
-              Task &task = (*tasks)[task_index];
+                task.set_type(TASKTYPE_SOURCE_DISCRETE_DIFFUSE_PHOTON);
+                task.set_subgrid(diffuse_batches[batch].subgrid);
+                task.set_buffer(batch);
 
-              task.set_type(TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HYDROGEN_PHOTON);
-              task.set_subgrid(diffuse_batches[batch].subgrid);
-            // task.set_buffer(diffuse_batches[batch].sources.size());
-
-              task.set_buffer(batch);
-
-              pending_photon_tasks.pre_increment();
-              shared_queue->add_task(task_index);
-
+                pending_photon_tasks.pre_increment();
+                shared_queue->add_task(task_index);
+              }
             }
             
-              // HELIUM DIFFUSE FIELD SOURCES
-
-            #ifdef HAS_HELIUM
-            std::map<size_t, std::vector<size_t>> He_sources_by_subgrid;
-
-            for (size_t source = 0; source < helium_diffuse_photon_source.get_number_of_sources(); ++source) {
-              if (helium_diffuse_photon_source.get_number_of_batches(source, PHOTONBUFFER_SIZE) > 0) {
-                He_sources_by_subgrid[helium_diffuse_photon_source.get_subgrid(source)].push_back(source);
-              }
-            }
-
-            std::vector<DiffuseHeliumPhotonBatch> helium_diffuse_batches;
-            uint_fast64_t number_of_diffuse_He_photons_done = 0;
-
-            for (const auto &group : He_sources_by_subgrid) {
-              DiffuseHeliumPhotonBatch batch;
-
-              batch.subgrid = group.first;
-              batch.sources.reserve(PHOTONBUFFER_SIZE);
-
-              for (const size_t source : group.second) {
-                while (true) {
-                  const size_t count = helium_diffuse_photon_source.get_photon_batch(
-                      source, PHOTONBUFFER_SIZE - batch.sources.size());
-
-                  if (count == 0) {
-                    break;
-                  }
-
-                  batch.sources.insert(batch.sources.end(), count, source);
-                  number_of_diffuse_He_photons_done += count;
-
-                  if (batch.sources.size() == PHOTONBUFFER_SIZE) {
-                    helium_diffuse_batches.push_back(std::move(batch));
-                    batch = DiffuseHeliumPhotonBatch{};
-                    batch.subgrid = group.first;
-                    batch.sources.reserve(PHOTONBUFFER_SIZE);
-                  }
-                }
-              }
-              if (!batch.sources.empty()) {
-                helium_diffuse_batches.push_back(std::move(batch));
-              }
-            }
-
-            if (number_of_diffuse_He_photons_done != diffuse_He_packets) {
-              cmac_error("Diffuse He photon batching lost assigned packets");
-            }
-            cmac_assert(number_of_diffuse_He_photons_done == diffuse_He_packets);
-
-            for (size_t batch = 0; batch < helium_diffuse_batches.size(); ++batch) {
-              const size_t task_index = tasks->get_free_element();
-              Task &task = (*tasks)[task_index];
-
-              // FIXED: Setting correct Helium task enum types and properties
-              task.set_type(TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HELIUM_PHOTON);
-              task.set_subgrid(helium_diffuse_batches[batch].subgrid);
-              task.set_buffer(batch);
-
-              pending_photon_tasks.pre_increment();
-              shared_queue->add_task(task_index);
-            }
-            #endif
-
 
             AtomicValue< bool > global_run_flag(true);
             AtomicValue< uint_fast64_t > num_photon_done(0);
@@ -3373,53 +3280,41 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             const uint_fast64_t stalled_poll_limit =
                 1000000 * static_cast< uint_fast64_t >(num_thread);
 
-
-            // create task contexts
+          // create task contexts
           TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
 
+          // only record stats for the last iteration
+          PhotonPacketStatistics *active_statistics = (iloop == nloop - 1) ? statistics : nullptr;
+          
           // STELLAR PHOTON LAUNCH
-            task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
-                new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    stellar_photon_source, *buffers, random_generators, 1., *spectrum,
-                    abundances, *cross_sections, *grid_creator, *tasks,
-                    *sourcedistribution, statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
-
-
-            // DIFFUSE PHOTON LAUNCH
-            task_contexts[TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HYDROGEN_PHOTON] = 
-                new SourceDiscreteDiffusePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    diffuse_photon_source, *buffers, random_generators, 1.,
-                    abundances, *cross_sections, *grid_creator, *tasks,
-                    *hydrogendiffusesourcedistribution, statistics, diffuse_batches, frequency_uniform_fraction);
-
-            #ifdef HAS_HELIUM
-            task_contexts[TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HELIUM_PHOTON] = 
-                new SourceDiscreteDiffuseHeliumPhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    helium_diffuse_photon_source, *buffers, random_generators, 1.,
-                    abundances, *cross_sections, *grid_creator, *tasks,
-                    *heliumdiffusesourcedistribution, statistics, helium_diffuse_batches, frequency_uniform_fraction);
-            #endif
-
-            if (reemission_handler) {
-              task_contexts[TASKTYPE_PHOTON_REEMIT] =
-                  new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                      *buffers, random_generators, *reemission_handler,
+          if (stellar_photon_source) {
+              task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
+                  new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                      *stellar_photon_source, *buffers, random_generators, 1., *spectrum,
                       abundances, *cross_sections, *grid_creator, *tasks,
-                      num_photon_done, statistics); // mgb 22.09.2026 - add statistics
+                      *sourcedistribution, active_statistics, frequency_uniform_fraction);
             }
 
-              const bool do_reemission =
-                reemission_handler != nullptr && !_time_dependent_diffuse_field_flag;
-            task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
-                new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    *buffers, *grid_creator, *tasks, num_photon_done, statistics, // mgb 22.09.2026 - add statistics
-                  do_reemission, _max_photon_distance);
+          // COMBINED DIFFUSE + SHOCK PHOTON LAUNCH (H + He + Shock)
+          if (diffuse_photon_source) {
+            task_contexts[TASKTYPE_SOURCE_DISCRETE_DIFFUSE_PHOTON] = 
+                new SourceDiscreteDiffusePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                    *diffuse_photon_source, *buffers, random_generators, 1.,
+                    abundances, *cross_sections, *grid_creator, *tasks,
+                    *combinedsourcedistribution, active_statistics, diffuse_batches, frequency_uniform_fraction);
+          }
 
-            PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
-                *buffers, *grid_creator, *tasks, queues, *shared_queue,
-                &pending_photon_tasks);
+          task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
+              new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                  *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
+                false, _max_photon_distance);
 
-            Scheduler scheduler(*tasks, queues, *shared_queue);
+          PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
+              *buffers, *grid_creator, *tasks, queues, *shared_queue,
+              &pending_photon_tasks);
+
+
+          Scheduler scheduler(*tasks, queues, *shared_queue);
 
             
 
@@ -3629,18 +3524,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             buffers->reset();
 
             if (iloop == nloop - 1) {
-            #pragma omp single
-            if (statistics != nullptr) {
-           //   statistics->print_stats();
-              std::cout << "Number of photons escaped = " << statistics->get_num_escaped() << std::endl;
-              std::cout << "Number of photons absorbed (all gas) = " << statistics->get_num_absorbed() << std::endl;
-              std::cout << "Number of photons absorbed (dust) = " << statistics->get_num_abs_dust() << std::endl;
-              std::cout << "Number of H photons reemitted = " << statistics->get_num_reemitted_H() << std::endl;
-              
-            //  statistics->record_and_reset_radiation_step();
+              if (statistics != nullptr) {
+                statistics->record_and_reset_radiation_step();
+              }
             }
-          }
-          statistics->record_and_reset_radiation_step();
 
             // update copies
             grid_creator->update_original_counters();
@@ -3712,6 +3599,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     if (iloop == nloop -1) {
                       temperature_calculator->calculate_temperature(
                         iloop, numphoton, *gridit, current_time - lastrad_time, true, true, false);
+                      
                         
                     } else {
 
@@ -3719,9 +3607,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                             iloop, numphoton, *gridit, current_time - lastrad_time, true, false, _time_average_states);
                     }
                   } else {
-                      temperature_calculator->calculate_temperature(iloop, numphoton,
-                                          *gridit, 0.0, false, true, false);
-
+                      cmac_error("Time-dependent ionization is disabled, but the time-dependent diffuse field is enabled. This is not supported.");
                   }
 
                   task.stop();
@@ -3745,6 +3631,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             worktimer.stop();
           } // end of iteration loop
+
+
 
           time_logger.end("radiation transfer"); 
 
@@ -3918,26 +3806,28 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             // create task contexts
           TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
 
+          PhotonPacketStatistics *active_statistics = (iloop == nloop - 1) ? statistics : nullptr;
+
           // STELLAR PHOTON LAUNCH
             task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
                 new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
                     stellar_photon_source, *buffers, random_generators, 1., *spectrum,
                     abundances, *cross_sections, *grid_creator, *tasks,
-                    *sourcedistribution, statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
+                    *sourcedistribution, active_statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
 
             if (reemission_handler) {
               task_contexts[TASKTYPE_PHOTON_REEMIT] =
                   new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
                       *buffers, random_generators, *reemission_handler,
                       abundances, *cross_sections, *grid_creator, *tasks,
-                      num_photon_done, statistics); // mgb 22.09.2026 - add statistics
+                      num_photon_done, active_statistics); // mgb 22.09.2026 - add statistics
             }
 
               const bool do_reemission =
                 reemission_handler != nullptr && !_time_dependent_diffuse_field_flag;
             task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
                 new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    *buffers, *grid_creator, *tasks, num_photon_done, statistics, // mgb 22.09.2026 - add statistics
+                    *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
                   do_reemission, _max_photon_distance);
 
             PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
@@ -4153,19 +4043,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             buffers->reset();
 
-          if (iloop == nloop - 1) {
-            #pragma omp single
-            if (statistics != nullptr) {
-           //   statistics->print_stats();
-              std::cout << "Number of photons escaped = " << statistics->get_num_escaped() << std::endl;
-              std::cout << "Number of photons absorbed (all gas) = " << statistics->get_num_absorbed() << std::endl;
-              std::cout << "Number of photons absorbed (dust) = " << statistics->get_num_abs_dust() << std::endl;
-              std::cout << "Number of H photons reemitted = " << statistics->get_num_reemitted_H() << std::endl;
 
-            //  statistics->record_and_reset_radiation_step();
+            if (iloop == nloop - 1) {
+              if (statistics != nullptr) {
+                statistics->record_and_reset_radiation_step();
+              }
             }
-          }
-          statistics->record_and_reset_radiation_step();
 
             // update copies
             grid_creator->update_original_counters();
@@ -4320,7 +4203,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
               } else {
               temperature_calculator->calculate_temperature(0, 0,
-                                                            *gridit,current_time - lastrad_time,false, true, false);
+                                                            *gridit,current_time - lastrad_time, false, true, false);
               }
             
             }
@@ -4330,265 +4213,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
       }
     } else { // no sourcedistribution defined
-        // -------------------------------------------------------------------------
-        // Check if diffuse radiation field is active
-        // -------------------------------------------------------------------------
-        if ((hydrogendiffusesourcedistribution != nullptr &&
-            hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() > 0.0) || 
-            (heliumdiffusesourcedistribution != nullptr && heliumdiffusesourcedistribution->get_total_diffuse_luminosity() > 0.0)) {
-          
-          if (log) {
-            log->write_status("No stellar sources found, but active diffuse field detected. Launching diffuse rays.");
-          }
-
-          const size_t diffuse_packets = numphoton; 
-
-          const double diffuse_H_luminosity = hydrogendiffusesourcedistribution->get_total_diffuse_luminosity();
-          double diffuse_He_luminosity = 0.0;
-
-          #ifdef HAS_HELIUM
-          diffuse_He_luminosity = heliumdiffusesourcedistribution->get_total_diffuse_luminosity();
-          #endif
-
-          const double total_diffuse_luminosity = diffuse_H_luminosity + diffuse_He_luminosity;
-
-          // weights for photon allocation
-          size_t diffuse_H_packets = static_cast<size_t>(diffuse_packets * (diffuse_H_luminosity / total_diffuse_luminosity));
-          
-          size_t diffuse_He_packets = 0;
-
-          if (diffuse_He_luminosity > 0.) {
-            diffuse_He_packets = diffuse_packets - diffuse_H_packets;
-          } else {
-            diffuse_H_packets = diffuse_packets;
-          }
-
-        log->write_status("Diffuse Hydrogen Luminosity: ", diffuse_H_luminosity, " Diffuse Helium Luminosity: ", diffuse_He_luminosity, " Total Luminosity: ", total_diffuse_luminosity);
-        log->write_status("Diffuse Hydrogen Packets: ", diffuse_H_packets, " Diffuse Helium Packets: ", diffuse_He_packets, " Total Packets: ",  diffuse_H_packets + diffuse_He_packets);
-
-
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > diffuse_photon_source( 
-              diffuse_packets, *hydrogendiffusesourcedistribution, *grid_creator);
-
-          #ifdef HAS_HELIUM
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > helium_diffuse_photon_source( 
-              diffuse_He_packets, *heliumdiffusesourcedistribution, *grid_creator);
-          #endif
-
-          {
-            AtomicValue< size_t > igrid(0);
-            start_parallel_timing_block();
-#ifdef HAVE_OPENMP
-#pragma omp parallel default(shared)
-#endif
-            while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-              const size_t this_igrid = igrid.post_increment();
-              if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                auto gridit = grid_creator->get_subgrid(this_igrid);
-                (*gridit).reset_intensities();
-              }
-            }
-            stop_parallel_timing_block();
-          }
-
-          grid_creator->update_copy_properties();
-          diffuse_photon_source.reset();
-
-          AtomicValue< uint_fast64_t > pending_photon_tasks(0);
-
-          if (reemission_handler != nullptr) {
-            AtomicValue< size_t > igrid(0);
-            start_parallel_timing_block();
-#ifdef HAVE_OPENMP
-#pragma omp parallel default(shared)
-#endif
-            while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-              const size_t this_igrid = igrid.post_increment();
-              if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                auto gridit = grid_creator->get_subgrid(this_igrid);
-                for (auto cellit = (*gridit).begin(); cellit != (*gridit).end(); ++cellit) {
-                  IonizationVariables &vars = cellit.get_ionization_variables();
-                  reemission_handler->set_reemission_probabilities(vars);
-                }
-              }
-            }
-            stop_parallel_timing_block();
-          }
-
-          // PROCESS & DISPATCH DIFFUSE SOURCE PHOTONS
-   
-          // HYDROGEN DIFFUSE FIELD SOURCES
-
-          AtomicValue< uint_fast64_t > num_photon_done(0);
-          std::map<size_t, std::vector<size_t>> sources_by_subgrid;
-
-          for (size_t source = 0; source < diffuse_photon_source.get_number_of_sources(); ++source) {
-            if (diffuse_photon_source.get_number_of_batches(source, PHOTONBUFFER_SIZE) > 0) {
-              sources_by_subgrid[diffuse_photon_source.get_subgrid(source)].push_back(source);
-            }
-          }
-
-          std::vector<DiffusePhotonBatch> diffuse_batches;
-          uint_fast64_t number_of_diffuse_photons_done = 0;
-
-          for (const auto &group : sources_by_subgrid) {
-            DiffusePhotonBatch batch;
-
-            batch.subgrid = group.first;
-            batch.sources.reserve(PHOTONBUFFER_SIZE);
-
-            for (const size_t source : group.second) {
-              while (true) {
-                const size_t count = diffuse_photon_source.get_photon_batch
-                (source, PHOTONBUFFER_SIZE - batch.sources.size());
-
-                if (count == 0) {
-                  break;
-                }
-
-                batch.sources.insert(batch.sources.end(), count, source);
-                number_of_diffuse_photons_done += count;
-
-                if (batch.sources.size() == PHOTONBUFFER_SIZE) {
-                  diffuse_batches.push_back(std::move(batch));
-                  batch = DiffusePhotonBatch{};
-                  batch.subgrid = group.first;
-                  batch.sources.reserve(PHOTONBUFFER_SIZE);
-                }
-
-              }
-            }
-            if (!batch.sources.empty()) {
-              diffuse_batches.push_back(std::move(batch));
-            }
-
-          }
-
-          if (number_of_diffuse_photons_done != diffuse_H_packets) {
-            cmac_error("Diffuse photon batching lost assigned packets");
-          }
-          cmac_assert(number_of_diffuse_photons_done == diffuse_H_packets);
-
-          for (size_t batch = 0; batch < diffuse_batches.size(); ++batch) {
-            const size_t task_index = tasks->get_free_element();
-            Task &task = (*tasks)[task_index];
-
-            task.set_type(TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HYDROGEN_PHOTON);
-            task.set_subgrid(diffuse_batches[batch].subgrid);
-           // task.set_buffer(diffuse_batches[batch].sources.size());
-
-            task.set_buffer(batch);
-
-            pending_photon_tasks.pre_increment();
-            shared_queue->add_task(task_index);
-
-          }
-          
-          // HELIUM DIFFUSE FIELD SOURCES
-
-          #ifdef HAS_HELIUM
-          std::map<size_t, std::vector<size_t>> He_sources_by_subgrid;
-
-          for (size_t source = 0; source < helium_diffuse_photon_source.get_number_of_sources(); ++source) {
-            if (helium_diffuse_photon_source.get_number_of_batches(source, PHOTONBUFFER_SIZE) > 0) {
-              He_sources_by_subgrid[helium_diffuse_photon_source.get_subgrid(source)].push_back(source);
-            }
-          }
-
-          std::vector<DiffuseHeliumPhotonBatch> helium_diffuse_batches;
-          uint_fast64_t number_of_diffuse_He_photons_done = 0;
-
-          for (const auto &group : sources_by_subgrid) {
-            DiffuseHeliumPhotonBatch batch;
-
-            batch.subgrid = group.first;
-            batch.sources.reserve(PHOTONBUFFER_SIZE);
-
-            for (const size_t source : group.second) {
-              while (true) {
-                const size_t count = helium_diffuse_photon_source.get_photon_batch
-                (source, PHOTONBUFFER_SIZE - batch.sources.size());
-
-                if (count == 0) {
-                  break;
-                }
-
-                batch.sources.insert(batch.sources.end(), count, source);
-                number_of_diffuse_He_photons_done += count;
-
-                if (batch.sources.size() == PHOTONBUFFER_SIZE) {
-                  helium_diffuse_batches.push_back(std::move(batch));
-                  batch = DiffuseHeliumPhotonBatch{};
-                  batch.subgrid = group.first;
-                  batch.sources.reserve(PHOTONBUFFER_SIZE);
-                }
-
-              }
-            }
-            if (!batch.sources.empty()) {
-              helium_diffuse_batches.push_back(std::move(batch));
-            }
-
-          }
-
-          if (number_of_diffuse_He_photons_done != diffuse_He_packets) {
-            cmac_error("Diffuse He photon batching lost assigned packets");
-          }
-          cmac_assert(number_of_diffuse_He_photons_done == diffuse_He_packets);
-
-          for (size_t batch = 0; batch < helium_diffuse_batches.size(); ++batch) {
-            const size_t task_index = tasks->get_free_element();
-            Task &task = (*tasks)[task_index];
-
-            task.set_type(TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HYDROGEN_PHOTON);
-            task.set_subgrid(batch);
-            task.set_buffer(helium_diffuse_batches[batch].sources.size());
-
-            pending_photon_tasks.pre_increment();
-            shared_queue->add_task(task_index);
-
-          }
-          
-          #endif
-
-
-          TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
-          task_contexts[TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HYDROGEN_PHOTON] =
-              new SourceDiscreteDiffusePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                  diffuse_photon_source, *buffers, random_generators, 1.,
-                  abundances, *cross_sections, *grid_creator, *tasks,
-                  *hydrogendiffusesourcedistribution, statistics, std::vector<DiffusePhotonBatch>{}, frequency_uniform_fraction);
-
-          #ifdef HAS_HELIUM
-          task_contexts[TASKTYPE_SOURCE_DISCRETE_DIFFUSE_HELIUM_PHOTON] = 
-              new SourceDiscreteDiffuseHeliumPhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                  helium_diffuse_photon_source, *buffers, random_generators, 1.,
-                  abundances, *cross_sections, *grid_creator, *tasks,
-                   *heliumdiffusesourcedistribution, statistics, helium_diffuse_batches, frequency_uniform_fraction);
-          #endif
-
-          if (reemission_handler) {
-            task_contexts[TASKTYPE_PHOTON_REEMIT] =
-                new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    *buffers, random_generators, *reemission_handler, abundances, *cross_sections, *grid_creator, *tasks, num_photon_done, statistics);
-          }
-
-
-            const bool do_reemission =
-              reemission_handler != nullptr && !_time_dependent_diffuse_field_flag;
-          task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
-              new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                *buffers, *grid_creator, *tasks, num_photon_done, statistics, do_reemission, _max_photon_distance);
-
-          PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(*buffers, *grid_creator, *tasks, queues, *shared_queue, &pending_photon_tasks);
-          Scheduler scheduler(*tasks, queues, *shared_queue);
-
-
-          for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
-            if (task_contexts[itask] != nullptr) delete task_contexts[itask];
-          }
-
-        } else { // No Stellar sources or diffuse sources
           if (log) {
             log->write_status("No stellar or diffuse ionizing sources present!");
           }
@@ -4623,29 +4247,32 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           }
           stop_parallel_timing_block();
         }
-      }
+      
 
       cmac_assert_message(buffers->is_empty(), "Number of active buffers: %zu",
                           buffers->get_number_of_active_buffers());
 
-//commented out cause Ive moved this
-//       {
-//         time_logger.start("ionizing energy update");
-//         AtomicValue< size_t > igrid(0);
-//         start_parallel_timing_block();
-// #ifdef HAVE_OPENMP
-// #pragma omp parallel default(shared)
-// #endif
-//         while (igrid.value() < grid_creator->number_of_original_subgrids()) {
-//           const size_t this_igrid = igrid.post_increment();
-//           if (this_igrid < grid_creator->number_of_original_subgrids()) {
-//             auto gridit = grid_creator->get_subgrid(this_igrid);
-//             (*gridit).add_ionization_energy(hydro, actual_timestep);
-//           }
-//         }
-//         stop_parallel_timing_block();
-//         time_logger.end("ionizing energy update");
-//       }
+      // Reset accumulated shock ionizing photon numbers after the radiation step
+      {
+        AtomicValue< size_t > igrid(0);
+        start_parallel_timing_block();
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared)
+#endif
+        while (igrid.value() < grid_creator->number_of_original_subgrids()) {
+          const size_t this_igrid = igrid.post_increment();
+          if (this_igrid < grid_creator->number_of_original_subgrids()) {
+            HydroDensitySubGrid &subgrid =
+                *grid_creator->get_subgrid(this_igrid);
+            for (auto cellit = subgrid.begin(); cellit != subgrid.end();
+                 ++cellit) {
+              cellit.get_ionization_variables()
+                  .reset_shock_ionizing_photon_numbers();
+            }
+          }
+        }
+        stop_parallel_timing_block();
+      }
 
       if (log) {
         log->write_status("Done with radiation step.");
@@ -5236,7 +4863,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                         actual_timestep, radiative_cooling, hydro,
                           _cooling_temp_floor,_gamma-1.,line_cooling_data,
                           line_cooling_table.get(), collisional_rates, abundances,
-                          use_cool_tables, _do_FUV_heating, _attenuate_FUV_heating, fuv_cell_field_strength, _diffuse_field_present, j_weight);
+                          use_cool_tables, _do_FUV_heating, _attenuate_FUV_heating, fuv_cell_field_strength, _diffuse_field_present, j_weight, _include_shock_diffuse_photons);
 
 
             }
@@ -5246,6 +4873,16 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 hydro_variables.get_primitives_pressure());
             cellit.get_hydro_variables().set_conserved_total_energy(
                 hydro_variables.get_conserved_total_energy());
+
+            // Ensure the diffuse photon accumulators are updated from the copy
+            cellit.get_ionization_variables().set_bremsstrahlung_photon_number(
+                ionization_variables.get_bremsstrahlung_photon_number());
+            cellit.get_ionization_variables().set_cie_metal_photon_number(
+                ionization_variables.get_cie_metal_photon_number());
+            cellit.get_ionization_variables().set_Hep_excitation_photon_number(
+                ionization_variables.get_Hep_excitation_photon_number());
+            cellit.get_ionization_variables().set_He0_excitation_photon_number(
+                ionization_variables.get_He0_excitation_photon_number());
 
             if (ionization_variables.get_temperature() <  
                 _cooling_temp_floor) {
@@ -5356,13 +4993,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
           }
-          if (hydrogendiffusesourcedistribution != nullptr) {
-            hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                    writer->get_snapshot_filename(hydro_lastsnap_restart), _restart_time);
-          }
-          if (heliumdiffusesourcedistribution != nullptr) {
-            heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                    writer->get_snapshot_filename(hydro_lastsnap_restart), _restart_time);
+          if (combinedsourcedistribution != nullptr) {
+            combinedsourcedistribution->write_snapshot_diffuse_metadata(
+                writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
           }
           if (statistics != nullptr) {
             statistics->write_snapshot_photon_statistics(
@@ -5376,13 +5009,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap), current_time);
           }
-          if (hydrogendiffusesourcedistribution != nullptr) {
-            hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                    writer->get_snapshot_filename(hydro_lastsnap), current_time);
-          }
-          if (heliumdiffusesourcedistribution != nullptr) {
-            heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                    writer->get_snapshot_filename(hydro_lastsnap), current_time);
+          if (combinedsourcedistribution != nullptr) {
+            combinedsourcedistribution->write_snapshot_diffuse_metadata(
+                writer->get_snapshot_filename(hydro_lastsnap), current_time_restarted);
           }
           if (statistics != nullptr) {
             statistics->write_snapshot_photon_statistics(
@@ -5435,7 +5064,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
       // update the PhotonSource
 
-      if (sourcedistribution != nullptr || hydrogendiffusesourcedistribution != nullptr || heliumdiffusesourcedistribution != nullptr) {
+      if (sourcedistribution != nullptr) {
 
       std::cout<< "Updating Photon Sources at time: " << current_time << std::endl;
         bool stellar_updated = false;
@@ -5446,34 +5075,20 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           std::cout<< "Stellar Sources Updated: " << stellar_updated << std::endl;
         }
 
-        bool diffuse_updated = false;
-        if (hydrogendiffusesourcedistribution != nullptr && radiation_due) {
-          diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, actual_timestep);
-          std::cout<< "Diffuse Sources Updated: " << diffuse_updated << std::endl;
-        }
-
-        bool helium_diffuse_updated = false;
-        if (heliumdiffusesourcedistribution != nullptr && radiation_due) {
-          helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, actual_timestep);
-          std::cout<<" Helium Diffuse Sources Updated: " << helium_diffuse_updated << std::endl;
-        }
 
 
-      if (stellar_updated || diffuse_updated || helium_diffuse_updated) {
+      if (stellar_updated) {
 
         time_logger.start("source update");
 
         if (sourcedistribution != nullptr) {
           sourcedistribution->update_fuv_background_sources(grid_creator);
         }
-        double total_stellar_lum = (sourcedistribution != nullptr) ? sourcedistribution->get_total_luminosity() : 0.0;
-        double total_diffuse_lum = (hydrogendiffusesourcedistribution != nullptr) ? hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() : 0.0;
-        double total_helium_diffuse_lum = (heliumdiffusesourcedistribution != nullptr) ? heliumdiffusesourcedistribution->get_total_diffuse_luminosity() : 0.0;
-
-        std::cout<<" Total Stellar Luminosity: " << total_stellar_lum << std::endl;
-        std::cout<<" Total Diffuse Luminosity: " << total_diffuse_lum << std::endl;
-        std::cout<<" Total Helium Diffuse Luminosity: " << total_helium_diffuse_lum << std::endl;
-        temperature_calculator->update_luminosity(total_stellar_lum + total_diffuse_lum + total_helium_diffuse_lum);
+        const double total_stellar_lum = sourcedistribution->get_total_luminosity();
+        const double total_comb_lum = (combinedsourcedistribution != nullptr)
+                                          ? combinedsourcedistribution->get_total_diffuse_luminosity()
+                                          : 0.0;
+        temperature_calculator->update_luminosity(total_stellar_lum + total_comb_lum);
 
        // if (_moving_sources_flag == true) { // mgb edit
      // sourcedistribution->set_initial_velocity(grid_creator,actual_timestep);
@@ -5518,29 +5133,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         if (log) {
           log->write_status("Stellar Discrete Sources have been updated...");
         }
-        // DIFFUSE SUBGRIDS
 
-        if (hydrogendiffusesourcedistribution != nullptr) {
-          const photonsourcenumber_t number_of_diffuse = hydrogendiffusesourcedistribution->get_number_of_diffuse_sources();
-          for (photonsourcenumber_t isource_d = 0; isource_d < number_of_diffuse; ++isource_d) {
-            const size_t diffuse_subgrid_index =
-                hydrogendiffusesourcedistribution->get_diffuse_subgrid_index(isource_d);
-            levels[diffuse_subgrid_index] = source_copy_level;
-          }
-        }
-
-        if (heliumdiffusesourcedistribution != nullptr) {
-          const photonsourcenumber_t number_of_helium_diffuse = heliumdiffusesourcedistribution->get_number_of_diffuse_sources();
-          for (photonsourcenumber_t isource_h = 0; isource_h < number_of_helium_diffuse; ++isource_h) {
-            const size_t helium_diffuse_subgrid_index =
-                heliumdiffusesourcedistribution->get_diffuse_subgrid_index(isource_h);
-            levels[helium_diffuse_subgrid_index] = source_copy_level;
-          }
-        }
-
-        if (log) {
-          log->write_status("Diffuse Field Sources have been updated...");
-        }
 
         // impose copy restrictions
         {
@@ -5746,13 +5339,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
           }
-        if (hydrogendiffusesourcedistribution != nullptr) {
-            hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
-        }
-        if (heliumdiffusesourcedistribution != nullptr) {
-            heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
+        if (combinedsourcedistribution != nullptr) {
+          combinedsourcedistribution->write_snapshot_diffuse_metadata(
+              writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
         }
         if (statistics != nullptr) {
             statistics->write_snapshot_photon_statistics(
@@ -5766,12 +5355,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap), current_time);
           }
-          if (hydrogendiffusesourcedistribution != nullptr) {
-            hydrogendiffusesourcedistribution->write_snapshot_diffuse_metadata(
-                writer->get_snapshot_filename(hydro_lastsnap), current_time);
-          }
-          if (heliumdiffusesourcedistribution != nullptr) {
-            heliumdiffusesourcedistribution->write_snapshot_diffuse_metadata(
+          if (combinedsourcedistribution != nullptr) {
+            combinedsourcedistribution->write_snapshot_diffuse_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap), current_time);
           }
           if (statistics != nullptr) {

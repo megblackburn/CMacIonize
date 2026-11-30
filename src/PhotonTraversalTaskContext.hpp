@@ -242,33 +242,18 @@ public:
          // photon.get_distance_travelled() >= _max_photon_distance;
       const bool stored = traversal_thread_context.store_photon(
           result, photon, _max_photon_distance);
+
+
       if (!stored) {
-       /* if (distance_limited) {
-          report_distance_limited_photon(photon);
-        }*/
         if (_statistics != nullptr) {
-          
           if (result == 0) {
-            if (photon.get_type() == PHOTONTYPE_DIFFUSE_HI) {
-              _statistics->absorb_reemitted_H_photon(photon);
-            } else if (photon.get_type() == PHOTONTYPE_DIFFUSE_HeI) {
-              _statistics->absorb_reemitted_He_photon(photon);
-            } else {
-              _statistics->absorb_source_photon(photon);
-            }
-        //    _statistics->absorb_photon(photon); // mgb 15.10.2026 - edit to remove double counting
+            _statistics->absorb_photon(photon);
           } else {
-            if (photon.get_type() == PHOTONTYPE_DIFFUSE_HI) {
-              _statistics->escape_reemitted_H_photon(photon);
-            } else if (photon.get_type() == PHOTONTYPE_DIFFUSE_HeI) {
-              _statistics->escape_reemitted_He_photon(photon);
-            } else {
-              _statistics->escape_source_photon(photon);
-            }
-          //  _statistics->escape_photon(photon);
+            _statistics->escape_photon(photon, thread_id);
           }
         }
       }
+      
     }
 
     // add none empty buffers to the appropriate queues

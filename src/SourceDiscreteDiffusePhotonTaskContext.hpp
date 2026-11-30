@@ -27,21 +27,28 @@
 #ifndef SOURCEDISCRETEDIFFUSEPHOTONTASKCONTEXT_HPP
 #define SOURCEDISCRETEDIFFUSEPHOTONTASKCONTEXT_HPP
 
+#include "Abundances.hpp"
+#include "CombinedDiffuseSources.hpp"
+#include "CoordinateVector.hpp"
 #include "CrossSections.hpp"
 #include "DistributedPhotonSource.hpp"
-#include "HydrogenDiffusePhotonSourceDistribution.hpp"
 #include "MemorySpace.hpp"
+#include "PhotonBuffer.hpp"
+#include "PhotonPacket.hpp"
+#include "PhotonPacketStatistics.hpp"
+#include "RandomGenerator.hpp"
 #include "Task.hpp"
 #include "TaskContext.hpp"
-
-/**
- * @brief Task context responsible for generating new photon packets that
- * originate from discrete time dependent recombination sources.
- */
+#include "ThreadSafeVector.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <vector>
 
 struct DiffusePhotonBatch {
-    size_t subgrid;
-    std::vector<size_t> sources;
+  size_t subgrid;
+  std::vector< size_t > sources;
 };
 
 template < typename _subgrid_type_, typename _creator_type >
@@ -72,29 +79,27 @@ private:
   /*! @brief Task space. */
   ThreadSafeVector< Task > &_tasks;
 
-  HydrogenDiffusePhotonSourceDistribution &_photon_source_distribution;
+  CombinedDiffuseSources &_photon_source_distribution;
 
   /*! @brief Statistical information about photon packets. */
   PhotonPacketStatistics *_statistics;
 
-  const std::vector<DiffusePhotonBatch> &_batches;
+  const std::vector< DiffusePhotonBatch > &_batches;
 
 public:
   /**
    * @brief Constructor.
    */
-   
   inline SourceDiscreteDiffusePhotonTaskContext(
       DistributedPhotonSource< _subgrid_type_, _creator_type > &photon_source,
       MemorySpace &buffers, std::vector< RandomGenerator > &random_generators,
-      const double discrete_photon_weight,
-      const Abundances &abundances, CrossSections &cross_sections,
-      _creator_type &grid_creator,
+      const double discrete_photon_weight, const Abundances &abundances,
+      CrossSections &cross_sections, _creator_type &grid_creator,
       ThreadSafeVector< Task > &tasks,
-      HydrogenDiffusePhotonSourceDistribution &photon_source_distribution,
+      CombinedDiffuseSources &photon_source_distribution,
       PhotonPacketStatistics *statistics,
-      const std::vector<DiffusePhotonBatch> &diffuse_batches, // ──> FIX 2: Moved BEFORE the parameter with default arg
-      const double frequency_uniform_fraction = 0.)          // ──> Kept strictly at the very end
+      const std::vector< DiffusePhotonBatch > &diffuse_batches,
+      const double frequency_uniform_fraction = 0.)
       : _photon_source(photon_source), _buffers(buffers),
         _random_generators(random_generators),
         _discrete_photon_weight(discrete_photon_weight),
@@ -102,8 +107,7 @@ public:
         _abundances(abundances), _cross_sections(cross_sections),
         _grid_creator(grid_creator), _tasks(tasks),
         _photon_source_distribution(photon_source_distribution),
-        _statistics(statistics),
-        _batches(diffuse_batches) {}
+        _statistics(statistics), _batches(diffuse_batches) {}
 
   /**
    * @brief Execute a discrete photon source task.
@@ -113,11 +117,11 @@ public:
                                 uint_fast32_t *tasks_to_add,
                                 int_fast32_t *queues_to_add, Task &task) {
 
-    const size_t batch_vector_index = task.get_buffer();                              
+    const size_t batch_vector_index = task.get_buffer();
     const DiffusePhotonBatch &batch = _batches[batch_vector_index];
     const size_t num_photon_this_loop = batch.sources.size();
     const size_t subgrid_index = batch.subgrid;
-    
+
     // get a free photon buffer in the central queue
     uint_fast32_t buffer_index = _buffers.get_free_buffer();
     PhotonBuffer &input_buffer = _buffers[buffer_index];
@@ -127,23 +131,35 @@ public:
     input_buffer.set_subgrid_index(subgrid_index);
     input_buffer.set_direction(TRAVELDIRECTION_INSIDE);
 
+    RandomGenerator &local_rng = _random_generators[thread_id];
+
     // draw random photons and store them in the buffer
     for (uint_fast32_t i = 0; i < num_photon_this_loop; ++i) {
 
       const size_t source_index = batch.sources[i];
       const size_t diffuse_source_index = _photon_source.get_index(source_index);
-      const CoordinateVector<> source_position = _photon_source.get_position(source_index);
+
+      // Sample spawn position uniformly inside the emitting cell volume
+      const CoordinateVector<> spawn_position =
+          _photon_source_distribution.get_random_cell_position(
+              diffuse_source_index, local_rng);
+
+      // Sample frequency and PhotonType from the cell's dominant emission channel
+      PhotonType ptype = PHOTONTYPE_DIFFUSE_HI;
+      const double frequency =
+          _photon_source_distribution.sample_diffuse_photon_frequency(
+              diffuse_source_index, local_rng, ptype);
 
       PhotonPacket &photon = input_buffer[i];
 
-      photon.set_type(PHOTONTYPE_DIFFUSE_HI);
+      photon.set_type(ptype);
       photon.set_scatter_counter(0);
       photon.set_distance_travelled(0.0);
-      photon.set_position(source_position);
+      photon.set_position(spawn_position);
 
-      // draw two pseudo random numbers
-      const double cost = 2. * _random_generators[thread_id].get_uniform_random_double() - 1.;
-      const double phi = 2. * M_PI * _random_generators[thread_id].get_uniform_random_double();
+      // draw two pseudo random numbers for isotropic direction
+      const double cost = 2. * local_rng.get_uniform_random_double() - 1.;
+      const double phi = 2. * M_PI * local_rng.get_uniform_random_double();
 
       const double sint = std::sqrt(std::max(1. - cost * cost, 0.));
       const double cosp = std::cos(phi);
@@ -153,14 +169,15 @@ public:
       photon.set_direction(direction);
 
       // target optical depth (exponential distribution)
-      photon.set_target_optical_depth(-std::log(_random_generators[thread_id].get_uniform_random_double()));
+      photon.set_target_optical_depth(
+          -std::log(local_rng.get_uniform_random_double()));
 
-      const double frequency = _photon_source_distribution.get_diffuse_photon_frequency(diffuse_source_index);
       const double dust_opacity = _cross_sections.get_dust_opacity(frequency);
-      
+
       photon.set_weight(_discrete_photon_weight);
       photon.set_source_index(diffuse_source_index);
       photon.set_energy(frequency);
+      photon.set_dust_opacity(dust_opacity);
 
       if (_statistics != nullptr) {
         _statistics->injected_photon(photon);
@@ -174,7 +191,6 @@ public:
         }
 #endif
         photon.set_photoionization_cross_section(ion, sigma);
-        photon.set_dust_opacity(dust_opacity);
       }
     }
 
@@ -182,8 +198,9 @@ public:
     _subgrid_type_ *subgrid_ptr = &(*it_test);
 
     if (subgrid_ptr == nullptr) {
-        std::cerr << "CRITICAL: Diffuse Task tried to access null subgrid at index " << subgrid_index << std::endl;
-        return 0; 
+      std::cerr << "CRITICAL: Diffuse Task tried to access null subgrid at index "
+                << subgrid_index << std::endl;
+      return 0;
     }
 
     _subgrid_type_ &subgrid = *subgrid_ptr;

@@ -59,13 +59,13 @@ private:
   std::vector< double> _snap_diffuse_source_luminosities;
   std::vector< CoordinateVector<> > _snap_diffuse_source_positions;
   std::vector< double> _snap_diffuse_photons;
-  std::vector< double> _snap_diffuse_source_frequencies;
+  std::vector< uint32_t > _snap_diffuse_source_channel;
   
   std::vector< double> _diffuse_source_luminosities;
   std::vector< CoordinateVector<> > _diffuse_source_positions;
   std::vector< size_t > _diffuse_source_subgrid_indices;
   std::vector< double> _diffuse_photons;
-  std::vector< double> _diffuse_source_frequencies;
+  std::vector< uint32_t > _diffuse_source_channel;
 
   double _total_time = 0.;
 
@@ -190,8 +190,8 @@ public:
           diffuse_sources, "DiffuseIonizingLuminosity", _snap_diffuse_source_luminosities);
       HDF5Tools::write_dataset< double >(
           diffuse_sources, "DiffuseNumberOfPhotons", _snap_diffuse_photons);
-      HDF5Tools::write_dataset< double >(
-          diffuse_sources, "DiffuseFrequency", _snap_diffuse_source_frequencies);
+      HDF5Tools::write_dataset< uint32_t >(
+          diffuse_sources, "DiffuseHeChannel", _snap_diffuse_source_channel);
     }
     HDF5Tools::close_group(diffuse_sources);
     HDF5Tools::close_file(file);
@@ -200,7 +200,7 @@ public:
     _snap_diffuse_source_positions.clear();
     _snap_diffuse_source_luminosities.clear();
     _snap_diffuse_photons.clear();
-    _snap_diffuse_source_frequencies.clear();
+    _snap_diffuse_source_channel.clear();
 #else
     (void)filename;
     (void)simulation_time;
@@ -230,6 +230,10 @@ public:
     return _total_diffuse_photons;
   }
 
+  virtual double get_diffuse_cell_luminosity(photonsourcenumber_t index) const {
+    return _diffuse_source_luminosities[index];
+  }
+
     /**
    * @brief Get a valid position from the distribution.
    *
@@ -254,8 +258,8 @@ public:
   }
 
 
-  double get_diffuse_photon_frequency(photonsourcenumber_t index) {
-    return _diffuse_source_frequencies[index];
+  double get_diffuse_photon_channel(photonsourcenumber_t index) {
+    return _diffuse_source_channel[index];
   }
 
   /**
@@ -281,15 +285,12 @@ public:
    * @param simulation_time Current simulation time (in s).
    * @return True if the distribution changed, false otherwise.
    */
-       virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
-                      double actual_timestep) override {
+    virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
+                      double delta_time) override {
 
     #ifdef HAS_HELIUM
 
-    _total_time += actual_timestep;
-    bool updated = false;
-
-      const double delta_time = _total_time - _last_sf;
+      bool updated = false;
 
       _total_diffuse_luminosity = 0.0;
       _total_diffuse_photons = 0.0;
@@ -298,12 +299,12 @@ public:
       _diffuse_source_positions.clear();
       _diffuse_source_subgrid_indices.clear();
       _diffuse_photons.clear();
-      _diffuse_source_frequencies.clear();  
+      _diffuse_source_channel.clear();  
 
       _snap_diffuse_source_luminosities.clear();
       _snap_diffuse_source_positions.clear();
       _snap_diffuse_photons.clear();
-      _snap_diffuse_source_frequencies.clear();
+      _snap_diffuse_source_channel.clear();
 
       const size_t num_subgrids = grid_creator->number_of_original_subgrids();
       const double EPSILON_PHOTONS = 1e-5;
@@ -314,7 +315,7 @@ public:
         std::vector<CoordinateVector<>> local_positions;
         std::vector<size_t> local_subgrid_indices;
         std::vector<double> local_photons;
-        std::vector<double> local_frequencies;
+        std::vector<double> local_channel;
         double local_total_luminosity = 0.0;
         double local_total_photons = 0.0;
 
@@ -330,7 +331,7 @@ public:
 
             const double he_ion_ne = it.get_ionization_variables().get_squared_ionized_fraction(ION_He_n);
             
-            if (he_ion_ne <= 0.0) continue; 
+            if (he_ion_ne <= 1.e-5) continue; 
 
             const double temperature = it.get_ionization_variables().get_temperature();
             const double number_density = it.get_ionization_variables().get_number_density();
@@ -372,15 +373,17 @@ public:
             double x = local_rng.get_uniform_random_double();
             
 
-            double photon_frequency = 0.0;
+            uint32_t reemission_channel = 0;
 
             if (x <= He_LyC_probability) {
               // He I Lyman continuum
-              photon_frequency = _HeLyc_spectrum.get_random_frequency(local_rng, temperature);
+             // photon_frequency = _HeLyc_spectrum.get_random_frequency(local_rng, temperature);
+             reemission_channel = 0;
 
             } else if (x <= He_NPEEV_probability) {
               // He 2^3S to 1^1S line emission at 19.8 eV
-              photon_frequency =  4.788e15;
+             // photon_frequency =  4.788e15;
+             reemission_channel = 1;
 
             } else if (x <= He_2PC_probability) {
               // He two-photon continuum
@@ -389,7 +392,8 @@ public:
 
               if (x_emit < 0.56) {
                 // emit as He two-photon continuum
-                photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
+              //  photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
+              reemission_channel = 2;
               } else {
                 // photon absorbed, no re-emitted photon for this cell
                 continue;
@@ -417,7 +421,8 @@ public:
                 double x_emit = local_rng.get_uniform_random_double();
 
                 if (x_emit < 0.56) {
-                  photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
+                //  photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
+                  reemission_channel = 3;
                 } else {
                   // photon absorbed, no re-emitted photon for this cell
                   continue;
@@ -439,7 +444,7 @@ public:
             local_positions.push_back(cell_position);
             local_subgrid_indices.push_back(this_igrid);
             local_photons.push_back(number_of_diffuse_photons);
-            local_frequencies.push_back(photon_frequency);
+            local_channel.push_back(reemission_channel);
             local_total_luminosity += diffuse_photon_rate;
             local_total_photons += number_of_diffuse_photons;
           }
@@ -451,7 +456,7 @@ public:
           _diffuse_source_positions.insert(_diffuse_source_positions.end(), local_positions.begin(), local_positions.end());
           _diffuse_source_subgrid_indices.insert(_diffuse_source_subgrid_indices.end(), local_subgrid_indices.begin(), local_subgrid_indices.end());
           _diffuse_photons.insert(_diffuse_photons.end(), local_photons.begin(), local_photons.end());
-          _diffuse_source_frequencies.insert(_diffuse_source_frequencies.end(), local_frequencies.begin(), local_frequencies.end());
+          _diffuse_source_channel.insert(_diffuse_source_channel.end(), local_channel.begin(), local_channel.end());
           _total_diffuse_luminosity += local_total_luminosity;
           _total_diffuse_photons += local_total_photons;
         }
@@ -460,7 +465,7 @@ public:
       _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
       _snap_diffuse_source_positions = _diffuse_source_positions;
       _snap_diffuse_photons = _diffuse_photons;
-      _snap_diffuse_source_frequencies = _diffuse_source_frequencies;
+      _snap_diffuse_source_channel = _diffuse_source_channel;
 
       _last_sf = _total_time;
       updated = true;

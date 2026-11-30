@@ -97,6 +97,8 @@ private:
    *  (in K). */
   const double _minimum_ionized_temperature;
 
+  const bool _revert_to_old_cooling;
+
   const bool _leave_hot_gas_alone;
 
   
@@ -110,7 +112,7 @@ public:
       double luminosity, const Abundances &abundances,
       double epsilon_convergence, uint_fast32_t maximum_number_of_iterations,
       double pahfac, double crfac, double crlim, double crscale,
-      const double minimum_ionized_temperature, bool leave_hot_gas,
+      const double minimum_ionized_temperature, bool revert_to_old_cooling, bool leave_hot_gas,
       const LineCoolingData &line_cooling_data,
       const RecombinationRates &recombination_rates,
       const ChargeTransferRates &charge_transfer_rates,
@@ -130,7 +132,8 @@ public:
       double &h0, double &he0, double &gain, double &loss, double T,
       IonizationVariables &ionization_variables,
       const CoordinateVector<> cell_midpoint, const double jH, const double jHe,
-      const double* j, const Abundances &abundances,
+      const double* j, const bool use_old_cooling,
+      const Abundances &abundances,
       const double h[NUMBER_OF_HEATINGTERMS], double pahfac, double crfac,
       double crscale, const LineCoolingData &line_cooling_data,
       const RecombinationRates &recombination_rates,

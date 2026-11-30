@@ -106,7 +106,7 @@ public:
    * @brief Get the ionising photon emissivity (13.6 - 54.4 eV) for the given temperature.
    * @return Emissivity in m^3 s^-1 (multiply by n_H * n_e * V to get photons/s).
    */
-  inline double get_ionizing_emissivity(const double temperature) const {
+  inline double get_ionizing_emissivity(const double temperature) const override {
     if (temperature < _temperatures[0]) return 0.0;
     uint_fast32_t ilow, ihigh;
     double fac;
@@ -120,9 +120,8 @@ public:
   /**
    * @brief Sample a random ionising photon frequency (in Hz) from the 2D CDF(T, nu).
    */
-  template < typename RNGType >
   inline double get_random_frequency(const double temperature,
-                                     RNGType &local_rng) const {
+                                     RandomGenerator &local_rng) const override {
     uint_fast32_t ilow, ihigh;
     double fac;
     find_temperature_interval(temperature, ilow, ihigh, fac);

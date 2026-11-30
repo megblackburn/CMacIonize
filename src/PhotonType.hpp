@@ -39,12 +39,20 @@
  * By recording a type, we can check how an observer would see the photon.
  */
 enum PhotonType {
-  /*! @brief Photons emitted by a source. */
+/*! @brief Photons emitted by a source. */
   PHOTONTYPE_PRIMARY = 0,
   /*! @brief Diffuse photon emitted by hydrogen recombination. */
   PHOTONTYPE_DIFFUSE_HI,
   /*! @brief Diffuse photon emitted by helium recombination. */
   PHOTONTYPE_DIFFUSE_HeI,
+  /*! @brief Diffuse photon emitted by CIE metal line cooling. */
+  PHOTONTYPE_SHOCK_METAL,
+  /*! @brief Diffuse photon emitted by He+ collisional excitation. */
+  PHOTONTYPE_SHOCK_HeP_COLL,
+  /*! @brief Diffuse photon emitted by He0 collisional excitation. */
+  PHOTONTYPE_SHOCK_He0_COLL,
+  /*! @brief Diffuse photon emitted by thermal Bremsstrahlung. */
+  PHOTONTYPE_SHOCK_FF,
   /*! @brief Photon that was absorbed. */
   PHOTONTYPE_ABSORBED,
   PHOTONTYPE_SCATTERED,
@@ -74,6 +82,18 @@ static inline std::string get_photontype_name(const int_fast32_t type) {
 
   case PHOTONTYPE_DIFFUSE_HeI:
     return "diffuse He photon";
+
+  case PHOTONTYPE_SHOCK_METAL:
+    return "shock CIE metal photon";
+
+  case PHOTONTYPE_SHOCK_HeP_COLL:
+    return "shock He+ collisional photon";
+
+  case PHOTONTYPE_SHOCK_He0_COLL:
+    return "shock He0 collisional photon";
+
+  case PHOTONTYPE_SHOCK_FF:
+    return "shock bremsstrahlung photon";
 
   case PHOTONTYPE_ABSORBED:
     return "absorbed photon";

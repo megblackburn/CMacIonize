@@ -141,7 +141,14 @@ private:
   /*! @brief FUV field strength (G0) */
   double _FUV_field_strength = 0.;
 
+  /*! @brief All sources of ionizing photons from cooling processes beyond direct recombinations. */
+  double _bremsstrahlung_photon_rate = 0.;
 
+  double _cie_metal_photon_rate = 0.;
+
+  double _Hep_photon_rate = 0.;
+
+  double _He0_photon_rate = 0.;
 
   AtomicValue<uint_fast32_t> _dust_abs;
   AtomicValue<uint_fast32_t> _gas_abs;
@@ -179,6 +186,10 @@ public:
        _gas_abs(0), _tracker(nullptr) {
         _dust_density = 0.0;
         _cosmic_ray_ionization_rate = 0.0;
+        _bremsstrahlung_photon_rate = 0.0;
+        _cie_metal_photon_rate = 0.0;
+        _Hep_photon_rate = 0.0;
+        _He0_photon_rate = 0.0;
     for (int_fast32_t i = 0; i < NUMBER_OF_IONNAMES; ++i) {
       _ionic_fractions[i] = 0.;
       _mean_intensity[i] = 0.;
@@ -229,6 +240,10 @@ public:
     _number_density = other._number_density;
     _dust_density = other._dust_density;
     _cosmic_ray_ionization_rate = other._cosmic_ray_ionization_rate;
+    _bremsstrahlung_photon_rate = other._bremsstrahlung_photon_rate;
+    _cie_metal_photon_rate = other._cie_metal_photon_rate;
+    _Hep_photon_rate = other._Hep_photon_rate;
+    _He0_photon_rate = other._He0_photon_rate;
   //  _fraction_silicon = other._fraction_silicon;
     _temperature = other._temperature;
     _prev_temperature = other._prev_temperature;
@@ -492,6 +507,75 @@ public:
   }
 
 
+
+  /**
+   * @brief Accumulate the non-recombination channels for diffuse field photons
+   */
+
+
+   inline void increment_bremsstrahlung_photon_number(const double increment) {
+    _bremsstrahlung_photon_rate += increment;
+   }
+
+   inline void increment_cie_metal_photon_number(const double increment) {
+    _cie_metal_photon_rate += increment;
+   }
+
+   inline void increment_Hep_excitation_photon_number(const double increment) {
+    _Hep_photon_rate += increment;
+   }
+
+   inline void increment_He0_excitation_photon_number(const double increment) {
+    _He0_photon_rate += increment;
+   }
+
+   /** 
+   @brief Return the non-recombination diffuse photon rates
+    */
+
+  inline double get_bremsstrahlung_photon_number() const {
+    return _bremsstrahlung_photon_rate;
+  }
+
+  inline double get_cie_metal_photon_number() const {
+    return _cie_metal_photon_rate;
+  }
+
+  inline double get_Hep_excitation_photon_number() const {
+    return _Hep_photon_rate;
+  }
+
+  inline double get_He0_excitation_photon_number() const {
+    return _He0_photon_rate;
+  }
+
+  /** 
+  @brief Return the non-recombination diffuse photon rates
+  */
+
+  inline void set_bremsstrahlung_photon_number(const double val) {
+    _bremsstrahlung_photon_rate = val;
+  }
+
+  inline void set_cie_metal_photon_number(const double val) {
+    _cie_metal_photon_rate = val;
+  }
+
+  inline void set_Hep_excitation_photon_number(const double val) {
+    _Hep_photon_rate = val;
+  }
+
+  inline void set_He0_excitation_photon_number(const double val) {
+    _He0_photon_rate = val;
+  }
+
+  inline void reset_shock_ionizing_photon_numbers() {
+    _bremsstrahlung_photon_rate = 0.;
+    _cie_metal_photon_rate = 0.;
+    _Hep_photon_rate = 0.;
+    _He0_photon_rate = 0.;
+  }
+  
 
 
   /**

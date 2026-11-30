@@ -63,7 +63,7 @@ public:
 
   virtual photonsourcenumber_t get_number_of_diffuse_sources() const = 0;
 
-  virtual double get_diffuse_photon_frequency(photonsourcenumber_t index) {
+  virtual double get_diffuse_photon_channel(photonsourcenumber_t index) {
     return 0.0;
   };
 
@@ -71,6 +71,8 @@ public:
 
   virtual size_t get_diffuse_subgrid_index(photonsourcenumber_t index) const = 0;
 
+  virtual double get_diffuse_cell_luminosity(photonsourcenumber_t index) const = 0;
+  
   virtual bool has_active_diffuse_sources() const {
     return false;
   }

@@ -76,6 +76,7 @@ TemperatureCalculator::TemperatureCalculator(
     double luminosity, const Abundances &abundances, double epsilon_convergence,
     uint_fast32_t maximum_number_of_iterations, double pahfac, double crfac,
     double crlim, double crscale, const double minimum_ionized_temperature,
+    const bool revert_to_old_cooling,
     const bool leave_hot_gas,
     const LineCoolingData &line_cooling_data,
     const RecombinationRates &recombination_rates,
@@ -96,7 +97,10 @@ TemperatureCalculator::TemperatureCalculator(
       _maximum_number_of_iterations(maximum_number_of_iterations),
       _minimum_iteration_number(minimum_iteration_number),
       _minimum_ionized_temperature(minimum_ionized_temperature),
+      _revert_to_old_cooling(revert_to_old_cooling),
       _leave_hot_gas_alone(leave_hot_gas), _log(log) {
+
+
 
 
 
@@ -171,6 +175,7 @@ TemperatureCalculator::TemperatureCalculator(
               "1.33333 kpc"),
           params.get_physical_value< QUANTITY_TEMPERATURE >(
               "TemperatureCalculator:minimum ionized temperature", "4000. K"),
+          params.get_value< bool >("TemperatureCalculator:revert to old cooling", false),
           params.get_value< bool >("TemperatureCalculator:leave hot gas", false),
           line_cooling_data, recombination_rates, charge_transfer_rates,
           collisional_rates, radiative_cooling,log) {}
@@ -224,6 +229,7 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
     double &h0, double &he0, double &gain, double &loss, double T,
     IonizationVariables &ionization_variables,
     const CoordinateVector<> cell_midpoint, const double jH, const double jHe, const double* j,
+    const bool use_old_cooling,
     const Abundances &input_abundances, const double h[NUMBER_OF_HEATINGTERMS],
     double pahfac, double crfac, double crscale,
     const LineCoolingData &line_cooling_data,
@@ -508,16 +514,81 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
   // valid in the range [5,000 K; 50,000 K]
   // NOTE that the expression for helium is different from that in Kenny's code
   // (it is the same as the commented out expression in Kenny's code)
-  const double Lhp =
-      2.85e-40 * nenhp * sqrtT * (5.914 - 0.5 * logT + 0.01184 * std::cbrt(T));
-  const double Lhep = 1.55e-39 * nenhep * std::pow(T, 0.3647);
-#ifdef DO_OUTPUT_COOLING
-  ionization_variables.set_cooling(ION_H_n, Lhp);
-#ifdef HAS_HELIUM
-  ionization_variables.set_cooling(ION_He_n, Lhep);
-#endif
-#endif
-  loss += Lhp + Lhep;
+
+  if (use_old_cooling) {
+    const double Lhp =
+        2.85e-40 * nenhp * sqrtT * (5.914 - 0.5 * logT + 0.01184 * std::cbrt(T));
+    const double Lhep = 1.55e-39 * nenhep * std::pow(T, 0.3647);
+    loss += Lhp + Lhep;
+    #ifdef DO_OUTPUT_COOLING
+      ionization_variables.set_cooling(ION_H_n, Lhp);
+    #ifdef HAS_HELIUM
+      ionization_variables.set_cooling(ION_He_n, Lhep);
+    #endif
+    #endif
+
+  } else {
+    const double temp = ionization_variables.get_temperature();
+    const bool diffuse_field_present = true;
+    const double lam_H = 315614.0 / temp;
+    double Lhp = 3.435e-43 * nenhp * temp * std::pow(lam_H, 1.970) /
+                  std::pow(1.0 + std::pow(lam_H / 2.250, 0.376), 3.720);
+    if (diffuse_field_present) {
+      Lhp = 1.778e-42 * nenhp * temp * std::pow(lam_H, 1.965) /
+            std::pow(1.0 + std::pow(lam_H / 0.541, 0.502), 2.697);
+    }
+
+  #ifdef HAS_HELIUM
+    // He+ Recombination:
+    const double hepp = std::max(0.0, 1.0 - he0 - hep);
+    const double nenhepp = ne * hepp * n * AHe;
+    double Lhep = 1.55e-39 * nenhep * std::pow(temp, 0.3647);
+
+    if (diffuse_field_present) {
+      const double T4 = temp * 1.e-4;
+      const double alpha_1_He = 1.54e-13 * std::pow(T4, -0.486) * 1.e-6; // Hummer & Storey (1998) & Benjamin et al 1999
+      const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
+      // 1.04 from beta_1/alpha_1 in Osterbrock & Ferland (2006) Table 3.5 
+      const double E_kin_1s = 1.04 * kB * temp; 
+      Lhep += E_kin_1s * alpha_1_He * nenhep; 
+    }
+
+    // He++ Recombination:
+    // always case B as no recombination emission tracked
+    const double T_hepp = 0.25 * temp;
+    const double Lhepp = 4.0 * 2.85e-40 * nenhepp * std::sqrt(T_hepp) *
+                          (5.914 - 0.5 * std::log(T_hepp) + 0.01184 * std::cbrt(T_hepp));
+
+    // He+ & He0 collisional excitation cooling (Black (1981) & Cen (1992))
+
+    const double lambda_Heplus = 5.54e-30 * std::pow(temp, -0.397) *
+                                  std::exp(-473638.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
+    const double lambda_He0 = 9.38e-35 * sqrtT *
+                              std::exp(-285335.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
+    const double loss_Hep_coll_ex = lambda_Heplus * ne * (hep * n * AHe);
+    const double loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
+   
+    #endif
+
+    #ifdef DO_OUTPUT_COOLING
+      ionization_variables.set_cooling(ION_H_n, Lhp);
+    #ifdef HAS_HELIUM
+      ionization_variables.set_cooling(ION_He_n, Lhep);
+    #endif
+    #endif
+
+    // H Lyman alpha cooling (Black (1981) & Cen (1992))
+    const double T4_lya = temp * 1.0e-4;
+    const double k12_lya = 5.31e-14 * (std::pow(T4_lya, 0.15) / (1.0 + std::pow(T4_lya / 5.0, 0.65))) *
+                          std::exp(-11.84 / T4_lya);
+    const double E21_lya = 1.634688e-18; // 10.2 eV in Joules
+
+    const double Llyalpha = E21_lya * k12_lya * ne * (n * h0);
+
+    loss += Lhp + Lhep + Lhepp + loss_Hep_coll_ex + loss_He0_coll_ex + Llyalpha;
+  }
+    
+
   } else {
     if (radiative_cooling->is_metal_only()) {
       loss = radiative_cooling->get_cooling_rate(T) * n * ne;
@@ -525,6 +596,8 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
       loss = radiative_cooling->get_cooling_rate(T) * n * n;
     }
   }
+
+
 
   // make sure losses are losses and gains are gains
   loss = std::max(loss, 0.);
@@ -601,6 +674,10 @@ void TemperatureCalculator::calculate_temperature(
 
   if (_leave_hot_gas_alone && ionization_variables.get_temperature() > 1e5) {
     return;
+  }
+  bool use_old_cooling = false;
+  if (_revert_to_old_cooling) {
+    use_old_cooling = true;
   }
 
   const double jH = jfac * ionization_variables.get_mean_intensity(ION_H_n);
@@ -832,6 +909,7 @@ void TemperatureCalculator::calculate_temperature(
     double h01, he01, gain1, loss1;
     compute_cooling_and_heating_balance(
         h01, he01, gain1, loss1, T1, ionization_variables, cell_midpoint, jH, jHe, j,
+        use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
 
@@ -840,12 +918,14 @@ void TemperatureCalculator::calculate_temperature(
     double h02, he02, gain2, loss2;
     compute_cooling_and_heating_balance(
         h02, he02, gain2, loss2, T2, ionization_variables, cell_midpoint, jH, jHe, j,
+        use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
 
     // ioneng - this one sets h0, he0, gain0 and loss0
     compute_cooling_and_heating_balance(
         h0, he0, gain0, loss0, T0, ionization_variables, cell_midpoint, jH, jHe, j,
+        use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
 

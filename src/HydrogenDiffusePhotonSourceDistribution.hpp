@@ -68,6 +68,8 @@ public:
 
   virtual size_t get_diffuse_subgrid_index(photonsourcenumber_t index) const = 0;
 
+  virtual double get_diffuse_cell_luminosity(photonsourcenumber_t index) const = 0;
+
   virtual bool has_active_diffuse_sources() const {
     return false;
   }

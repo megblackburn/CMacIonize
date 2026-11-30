@@ -223,6 +223,10 @@ public:
     return _total_diffuse_photons;
   }
 
+  virtual double get_diffuse_cell_luminosity(photonsourcenumber_t index) const {
+    return _diffuse_source_luminosities[index];
+  }
+
     /**
    * @brief Get a valid position from the distribution.
    *
@@ -275,12 +279,10 @@ public:
    * @return True if the distribution changed, false otherwise.
    */
     virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
-                      double actual_timestep) override {
+                      double delta_time) override {
 
-    _total_time += actual_timestep;
-    bool updated = false;
+      bool updated = false;
 
-      const double delta_time = _total_time - _last_sf;
 
       _total_diffuse_luminosity = 0.0;
       _total_diffuse_photons = 0.0;
@@ -323,7 +325,7 @@ public:
           
 
             const double ionic_fraction_squared = it.get_ionization_variables().get_squared_ionized_fraction(ION_H_n); // (x_H+)^2
-            if (ionic_fraction_squared <= 0.0) continue;
+            if (ionic_fraction_squared <= 1.e-5) continue;
 
             const double temperature = it.get_ionization_variables().get_temperature();
             const double number_density = it.get_ionization_variables().get_number_density(); 
@@ -389,9 +391,6 @@ public:
 
   }
 
-
-
-  
 
 
 // --------------------------------------

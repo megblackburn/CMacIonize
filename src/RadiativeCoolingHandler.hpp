@@ -28,6 +28,7 @@
  #ifndef RADIATIVECOOLINGHANDLER_HPP
  #define RADIATIVECOOLINGHANDLER_HPP
 
+ #include "RandomGenerator.hpp"
 
  class RadiativeCoolingHandler {
  public:
@@ -35,6 +36,18 @@
     virtual ~RadiativeCoolingHandler() {};
 
     virtual double get_cooling_rate(double temperature) const = 0;
+
+   virtual double get_ionizing_emissivity(double temperature) const {
+      (void)temperature;
+      return 0.0;
+      }
+
+   virtual double get_random_frequency(double temperature,
+                                       RandomGenerator &local_rng) const {
+      (void)temperature;
+      (void)local_rng;
+      return 0.0;
+   }
 
     virtual bool is_metal_only() const = 0;
 
