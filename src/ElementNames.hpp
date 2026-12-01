@@ -114,6 +114,8 @@ enum IonName {
   ION_C_p1,
   /*! @brief Double ionized carbon. */
   ION_C_p2,
+  /*! @brief Triple ionized carbon. */
+  ION_C_p3,
 #endif
 #ifdef HAS_NITROGEN
   /*! @brief Neutral nytrogen. */
@@ -122,22 +124,41 @@ enum IonName {
   ION_N_p1,
   /*! @brief Double ionized nytrogen. */
   ION_N_p2,
+  /*! @brief Triple ionized nitrogen. */
+  ION_N_p3,
+  /*! @brief Quadruple ionized nitrogen. */
+  ION_N_p4,
 #endif
 #ifdef HAS_OXYGEN
   /*! @brief Neutral oxygen. */
   ION_O_n,
   /*! @brief Ionized oxygen. */
   ION_O_p1,
+  /*! @brief Double ionized oxygen. */
   ION_O_p2,
+  /*! @brief Triple ionized oxygen. */
   ION_O_p3,
+  /*! @brief Quadruple ionized oxygen. */
+  ION_O_p4,
+  /*! @brief Quintuple ionized oxygen. */
+  ION_O_p5,
 #endif
 #ifdef HAS_NEON
-  /*! @brief Neutral neon. */
   ION_Ne_n,
   /*! @brief Ionized neon. */
   ION_Ne_p1,
+  /*! @brief Double ionized neon. */
   ION_Ne_p2,
+  /*! @brief Triple ionized neon. */
   ION_Ne_p3,
+  /*! @brief Quadruple ionized neon. */
+  ION_Ne_p4,
+  /*! @brief Quintuple ionized neon. */
+  ION_Ne_p5,
+  /*! @brief Sixfold ionized neon. */
+  ION_Ne_p6,
+  /*! @brief Sevenfold ionized neon. */
+  ION_Ne_p7,
 #endif
 #ifdef HAS_SULPHUR
   /*! @brief Ionized sulphur. */
@@ -146,6 +167,10 @@ enum IonName {
   ION_S_p2,
   /*! @brief Triple ionized sulphur. */
   ION_S_p3,
+  /*! @brief Quadruple ionized sulphur. */
+  ION_S_p4,
+  /*! @brief Quintuple ionized sulphur. */
+  ION_S_p5,
 #endif
 #ifdef HAS_ARGON
   /*! @brief Neutral argon. */
@@ -226,7 +251,7 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
 
   switch (ion) {
 
-  case ION_H_n:
+case ION_H_n:
     return "H";
 
 #ifdef HAS_HELIUM
@@ -241,6 +266,8 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
     return "C+";
   case ION_C_p2:
     return "C++";
+  case ION_C_p3:
+    return "C+++";
 #endif
 
 #ifdef HAS_NITROGEN
@@ -250,6 +277,10 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
     return "N+";
   case ION_N_p2:
     return "N++";
+  case ION_N_p3:
+    return "N+++";
+  case ION_N_p4:
+    return "N++++";
 #endif
 
 #ifdef HAS_OXYGEN
@@ -261,6 +292,10 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
     return "O++";
   case ION_O_p3:
     return "O+++";
+  case ION_O_p4:
+    return "O++++";
+  case ION_O_p5:
+    return "O+++++";
 #endif
 
 #ifdef HAS_NEON
@@ -272,6 +307,14 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
     return "Ne++";
   case ION_Ne_p3:
     return "Ne+++";
+  case ION_Ne_p4:
+    return "Ne++++";
+  case ION_Ne_p5:
+    return "Ne+++++";
+  case ION_Ne_p6:
+    return "Ne++++++";
+  case ION_Ne_p7:
+    return "Ne+++++++";
 #endif
 
 #ifdef HAS_SULPHUR
@@ -281,6 +324,10 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
     return "S++";
   case ION_S_p3:
     return "S+++";
+  case ION_S_p4:
+    return "S++++";
+  case ION_S_p5:
+    return "S+++++";
 #endif
 
 #ifdef HAS_ARGON
@@ -293,7 +340,6 @@ static inline std::string get_ion_name(const int_fast32_t ion) {
   case ION_Ar_p3:
     return "Ar+++";
 #endif
-
 
 #ifdef HAS_MAGNESIUM
   case ION_Mg_p1:
@@ -333,6 +379,8 @@ static inline int_fast32_t get_element(const int_fast32_t ion) {
     return ELEMENT_C;
   case ION_C_p2:
     return ELEMENT_C;
+  case ION_C_p3:
+    return ELEMENT_C;
 #endif
 
 #ifdef HAS_NITROGEN
@@ -341,6 +389,10 @@ static inline int_fast32_t get_element(const int_fast32_t ion) {
   case ION_N_p1:
     return ELEMENT_N;
   case ION_N_p2:
+    return ELEMENT_N;
+  case ION_N_p3:
+    return ELEMENT_N;
+  case ION_N_p4:
     return ELEMENT_N;
 #endif
 
@@ -353,6 +405,10 @@ static inline int_fast32_t get_element(const int_fast32_t ion) {
     return ELEMENT_O;
   case ION_O_p3:
     return ELEMENT_O;
+  case ION_O_p4:
+    return ELEMENT_O;
+  case ION_O_p5:
+    return ELEMENT_O;
 #endif
 
 #ifdef HAS_NEON
@@ -364,6 +420,14 @@ static inline int_fast32_t get_element(const int_fast32_t ion) {
     return ELEMENT_Ne;
   case ION_Ne_p3:
     return ELEMENT_Ne;
+  case ION_Ne_p4:
+    return ELEMENT_Ne;
+  case ION_Ne_p5:
+    return ELEMENT_Ne;
+  case ION_Ne_p6:
+    return ELEMENT_Ne;
+  case ION_Ne_p7:
+    return ELEMENT_Ne;
 #endif
 
 #ifdef HAS_SULPHUR
@@ -372,6 +436,10 @@ static inline int_fast32_t get_element(const int_fast32_t ion) {
   case ION_S_p2:
     return ELEMENT_S;
   case ION_S_p3:
+    return ELEMENT_S;
+  case ION_S_p4:
+    return ELEMENT_S;
+  case ION_S_p5:
     return ELEMENT_S;
 #endif
 
@@ -417,6 +485,8 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "CII.dat";
   case ION_C_p2:
     return "CIII.dat";
+  case ION_C_p3:
+    return "CIV.dat";
 #endif
 
 #ifdef HAS_NITROGEN
@@ -426,6 +496,10 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "NII.dat";
   case ION_N_p2:
     return "NIII.dat";
+  case ION_N_p3:
+    return "NIV.dat";
+  case ION_N_p4:
+    return "NV.dat";
 #endif
 
 #ifdef HAS_OXYGEN
@@ -437,6 +511,10 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "OIII.dat";
   case ION_O_p3:
     return "OIV.dat";
+  case ION_O_p4:
+    return "OV.dat";
+  case ION_O_p5:
+    return "OVI.dat";
 #endif
 
 #ifdef HAS_NEON
@@ -448,6 +526,14 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "NeIII.dat";
   case ION_Ne_p3:
     return "NeIV.dat";
+  case ION_Ne_p4:
+    return "NeV.dat";
+  case ION_Ne_p5:
+    return "NeVI.dat";
+  case ION_Ne_p6:
+    return "NeVII.dat";
+  case ION_Ne_p7:
+    return "NeVIII.dat";
 #endif
 
 #ifdef HAS_SULPHUR
@@ -457,6 +543,10 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "SIII.dat";
   case ION_S_p3:
     return "SIV.dat";
+  case ION_S_p4:
+    return "SV.dat";
+  case ION_S_p5:
+    return "SVI.dat";
 #endif
 
 #ifdef HAS_ARGON
@@ -475,13 +565,12 @@ static inline std::string get_ion_collisional_filename(const int_fast32_t ion) {
     return "MgII.dat";
 #endif
 
-
-
   default:
     cmac_error("Unknown ion: %" PRIiFAST32 "!", ion);
     return "";
   }
 }
+
 
 
 static inline std::string get_ion_recombination_filename(const int_fast32_t ion) {
@@ -503,6 +592,8 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "CII.dat";
   case ION_C_p2:
     return "CIII.dat";
+  case ION_C_p3:
+    return "CIV.dat";
 #endif
 
 #ifdef HAS_NITROGEN
@@ -512,6 +603,10 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "NII.dat";
   case ION_N_p2:
     return "NIII.dat";
+  case ION_N_p3:
+    return "NIV.dat";
+  case ION_N_p4:
+    return "NV.dat";
 #endif
 
 #ifdef HAS_OXYGEN
@@ -523,6 +618,10 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "OIII.dat";
   case ION_O_p3:
     return "OIV.dat";
+  case ION_O_p4:
+    return "OV.dat";
+  case ION_O_p5:
+    return "OVI.dat";
 #endif
 
 #ifdef HAS_NEON
@@ -534,6 +633,14 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "NeIII.dat";
   case ION_Ne_p3:
     return "NeIV.dat";
+  case ION_Ne_p4:
+    return "NeV.dat";
+  case ION_Ne_p5:
+    return "NeVI.dat";
+  case ION_Ne_p6:
+    return "NeVII.dat";
+  case ION_Ne_p7:
+    return "NeVIII.dat";
 #endif
 
 #ifdef HAS_SULPHUR
@@ -543,6 +650,10 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "SIII.dat";
   case ION_S_p3:
     return "SIV.dat";
+  case ION_S_p4:
+    return "SV.dat";
+  case ION_S_p5:
+    return "SVI.dat";
 #endif
 
 #ifdef HAS_ARGON
@@ -566,5 +677,6 @@ static inline std::string get_ion_recombination_filename(const int_fast32_t ion)
     return "";
   }
 }
+
 
 #endif // ELEMENTNAMES_HPP

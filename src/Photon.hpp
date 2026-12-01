@@ -53,6 +53,11 @@ private:
   /*! @brief Abundance corrected helium cross section (in m^2). */
   double _cross_section_He_corr;
 
+  /*! @brief Abundance corrected helium+ cross section (in m^2). */
+  double _cross_section_He2_corr;
+
+  double _abundance_He = 0;
+
   /*! @brief Type of the photon. All photons start off as PHOTONTYPE_PRIMARY,
    *  but their type can change during reemission events. */
   PhotonType _type;
@@ -80,7 +85,8 @@ public:
       : _position(position), _direction(direction),
         _inverse_direction(1. / direction.x(), 1. / direction.y(),
                            1. / direction.z()),
-        _energy(energy), _cross_section_He_corr(0.), _type(PHOTONTYPE_PRIMARY),
+        _energy(energy), _cross_section_He_corr(0.), _cross_section_He2_corr(0.),
+        _type(PHOTONTYPE_PRIMARY),
         _weight(1.) {
 
     for (int_fast32_t i = 0; i < NUMBER_OF_IONNAMES; ++i) {
@@ -142,6 +148,15 @@ public:
   }
 
   /**
+   * @brief Get the abundance corrected helium cross section.
+   *
+   * @return Abundance corrected helium cross section (in m^2).
+   */
+  inline double get_cross_section_He2_corr() const {
+    return _cross_section_He2_corr;
+  }
+
+  /**
    * @brief Get the type of the photon.
    *
    * @return PhotonType type identifier.
@@ -194,6 +209,21 @@ public:
    */
   inline void set_cross_section_He_corr(double cross_section_He_corr) {
     _cross_section_He_corr = cross_section_He_corr;
+  }
+
+  /**
+   * @brief Set the abundance corrected helium+ cross section.
+   *
+   * @param cross_section_He2_corr Abundance corrected helium+ cross section (in
+   * m^2).
+   */
+  inline void set_cross_section_He2_corr(double cross_section_He2_corr) {
+    _cross_section_He2_corr = cross_section_He2_corr;
+  }
+
+  inline double get_abundance_He() const { return _abundance_He; }
+  inline void set_abundance_He(const double abundance_He) {
+    _abundance_He = abundance_He;
   }
 
   /**

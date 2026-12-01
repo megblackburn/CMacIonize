@@ -114,7 +114,7 @@ PopStarPhotonSourceSpectrum::PopStarPhotonSourceSpectrum(
   // construct the frequency bins
   // 13.6 eV in Hz
   const double min_frequency = 3.289e15;
-  const double max_frequency = 4. * min_frequency;
+  const double max_frequency = (284./13.6) * min_frequency;
   for (uint_fast32_t i = 0; i < POPSTARPHOTONSOURCESPECTRUM_NUMFREQ; ++i) {
     _frequencies[i] =
         min_frequency + i * (max_frequency - min_frequency) /

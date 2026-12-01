@@ -59,6 +59,8 @@ private:
 
   double _dust_opacity;
 
+  double _abundance_He = 0;
+
 
   /*! @brief Energy of the photon packet (in Hz). */
   double _energy;
@@ -100,6 +102,8 @@ public:
              MPI_COMM_WORLD);
     MPI_Pack(&_weight, 1, MPI_DOUBLE, buffer, PHOTON_MPI_SIZE, &buffer_position,
              MPI_COMM_WORLD);
+    MPI_Pack(&_abundance_He, 1, MPI_DOUBLE, buffer, PHOTON_MPI_SIZE,
+             &buffer_position, MPI_COMM_WORLD);
   }
 
   /**
@@ -130,6 +134,8 @@ public:
     MPI_Unpack(buffer, PHOTON_MPI_SIZE, &buffer_position, &_energy, 1,
                MPI_DOUBLE, MPI_COMM_WORLD);
     MPI_Unpack(buffer, PHOTON_MPI_SIZE, &buffer_position, &_weight, 1,
+               MPI_DOUBLE, MPI_COMM_WORLD);
+    MPI_Unpack(buffer, PHOTON_MPI_SIZE, &buffer_position, &_abundance_He, 1,
                MPI_DOUBLE, MPI_COMM_WORLD);
   }
 #endif
@@ -249,6 +255,10 @@ public:
     _distance_travelled+= distance;
   }
 
+  inline double get_abundance_He() const { return _abundance_He; }
+  inline void set_abundance_He(const double abundance_He) {
+    _abundance_He = abundance_He;
+  }
 
   inline void set_source_index(const uint_fast32_t index) {
     _source_index = index;

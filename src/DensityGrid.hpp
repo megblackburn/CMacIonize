@@ -77,6 +77,9 @@ protected:
   /*! @brief Ionization energy of helium (in Hz). */
   const double _ionization_energy_He;
 
+  /*! @brief Ionization energy of helium+ (in Hz). */
+  const double _ionization_energy_Hep;
+
   /*! @brief Flag indicating whether hydro is active or not. */
   const bool _has_hydro;
 
@@ -123,14 +126,18 @@ protected:
            (photon.get_cross_section(ION_H_n) *
                 ionization_variables.get_ionic_fraction(ION_H_n) +
             ionization_variables.get_abundances().get_abundance(ELEMENT_He) *
-                photon.get_cross_section(ION_He_n) *
-                ionization_variables.get_ionic_fraction(ION_He_n));
+               (photon.get_cross_section(ION_He_n) *
+                ionization_variables.get_ionic_fraction(ION_He_n) + 
+                photon.get_cross_section(ION_He_p1) *
+                ionization_variables.get_ionic_fraction(ION_He_p1)));
 #else
     return ds * ionization_variables.get_number_density() *
            (photon.get_cross_section(ION_H_n) *
                 ionization_variables.get_ionic_fraction(ION_H_n) +
             photon.get_cross_section_He_corr() *
-                ionization_variables.get_ionic_fraction(ION_He_n));
+                ionization_variables.get_ionic_fraction(ION_He_n) +
+            photon.get_cross_section_He2_corr() *
+            ionization_variables.get_ionic_fraction(ION_He_p1));
 #endif
 #else
     return ds * ionization_variables.get_number_density() *
@@ -152,25 +159,125 @@ protected:
 
     IonizationVariables &ionization_variables = cell.get_ionization_variables();
     if (ionization_variables.get_number_density() > 0.) {
-      // we tried speeding things up by using lock-free addition, but it turns
-      // out that the overhead caused by doing this is larger than the overhead
-      // of using a single lock
-      // this is mainly because we have to do a large number of additions
-      // to minimize collisions (two threads trying to access the same cell at
-      // the same time), we first calculate all terms that need to be added, and
-      // then lock the cell and do all additions as fast as possible
       double dmean_intensity[NUMBER_OF_IONNAMES];
       const double dsw = ds * photon.get_weight();
       for (int ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
         dmean_intensity[ion] = dsw * photon.get_cross_section(ion);
       }
-      const double dheating_H = dmean_intensity[ION_H_n] *
-                                (photon.get_energy() - _ionization_energy_H);
+
+      const double E_phot = photon.get_energy();
+      const double E_11eV = 2.65978817e+15; // 11 eV in Hz (Eq. A4, p. 46)
+      const double E_28eV = 6.77036988e+15; // 28 eV in Hz (Eq. A2, p. 45)
+
+      const double dmean_H_primary = dmean_intensity[ION_H_n];
+      const double E0_H = std::max(0., E_phot - _ionization_energy_H);
+      double dheating_H = dmean_H_primary * E0_H;
 
 #ifdef HAS_HELIUM
-      const double dheating_He = dmean_intensity[ION_He_n] *
-                                 (photon.get_energy() - _ionization_energy_He);
+      const double dmean_He1_primary = dmean_intensity[ION_He_n];
+      const double dmean_He2_primary = dmean_intensity[ION_He_p1];
+      const double E0_He1 = std::max(0., E_phot - _ionization_energy_He);
+      const double E0_He2 = std::max(0., E_phot - _ionization_energy_Hep);
+      double dheating_He =
+          dmean_He1_primary * E0_He1 + dmean_He2_primary * E0_He2;
 #endif
+
+      // Fast path: only evaluate Ricotti et al. (2002) secondary yields when E0_H >= 11 eV
+      // (E_phot >= 24.6 eV). Below 24.6 eV, secondary heating loss and ionizations are identically 0.
+      if (E0_H >= E_11eV) {
+        // Free-electron fraction xe, clamped to [1e-4, 1.0] mirroring Cloudy
+        const double x_H0 = std::max(0., ionization_variables.get_ionic_fraction(ION_H_n));
+        const double x_Hp = std::max(0., 1. - x_H0);
+#ifdef HAS_HELIUM
+        const double x_He0 = std::max(0., ionization_variables.get_ionic_fraction(ION_He_n));
+        const double x_Hep = std::max(0., ionization_variables.get_ionic_fraction(ION_He_p1));
+        const double x_Hepp = std::max(0., 1. - x_He0 - x_Hep);
+#ifdef VARIABLE_ABUNDANCES
+        const double AHe = ionization_variables.get_abundances().get_abundance(ELEMENT_He);
+#else
+        const double AHe = photon.get_abundance_He();
+#endif
+        const double ne_over_nH = x_Hp + AHe * (x_Hep + 2. * x_Hepp);
+        const double xe = std::min(1.0, std::max(1.e-4, ne_over_nH / (1.0 + 2.0 * AHe)));
+#else
+        const double xe = std::min(1.0, std::max(1.e-4, x_Hp));
+#endif
+
+        if (xe < 0.9999) {
+          // High-energy limits y1 (Eq. A5) and low-energy correction amplitudes y2 (Eq. A6)
+          // from Ricotti, Gnedin & Shull (2002, ApJ, 575, 33, Appendix A, Table 2)
+          const double xe_02   = std::pow(xe, 0.2);
+          const double xe_04   = xe_02 * xe_02;
+          const double y1_HI   = 0.3908 * std::pow(1. - std::pow(xe, 0.4092), 1.7592);
+          const double y1_HeI  = 0.0554 * std::pow(1. - std::pow(xe, 0.4614), 1.6660);
+          const double y1_heat = std::pow(1. - std::pow(xe, 0.2663), 1.3163);
+
+          const double one_m_xe038 = 1. - std::pow(xe, 0.38);
+          const double y2_HI   = 0.6941 * xe_02 * one_m_xe038 * one_m_xe038;
+          const double y2_HeI  = 0.0984 * xe_02 * one_m_xe038 * one_m_xe038;
+          const double one_m_xe034 = 1. - std::pow(xe, 0.34);
+          const double y2_heat = 3.9811 * xe_04 * one_m_xe034 * one_m_xe034;
+
+          // Evaluate secondary ionization numbers Phi^HI(E0, xe), Phi^HeI(E0, xe)
+          // (Eqs. A1-A2) and net thermalized energy E_h(E0, xe) (Eqs. A3-A4).
+          auto compute_secondaries = [&](const double E0, double &E_h,
+                                         double &Phi_HI, double &Phi_HeI) {
+            if (E0 < E_11eV) {
+              E_h = E0;
+              Phi_HI = 0.;
+              Phi_HeI = 0.;
+              return;
+            }
+            const double f2_heat = std::pow(E_11eV / E0, 0.7);
+            E_h = E0 * (1.0 - y1_heat + y2_heat * f2_heat);
+
+            if (E0 >= E_28eV) {
+              const double f2_ion = std::pow(E_28eV / E0, 0.4);
+              Phi_HI  = std::max(0., (E0 / _ionization_energy_H)  * (y1_HI  - y2_HI  * f2_ion));
+              Phi_HeI = std::max(0., (E0 / _ionization_energy_He) * (y1_HeI - y2_HeI * f2_ion));
+            } else {
+              Phi_HI = 0.;
+              Phi_HeI = 0.;
+            }
+          };
+
+          double Eh_H, Phi_HI_H, Phi_HeI_H;
+          compute_secondaries(E0_H, Eh_H, Phi_HI_H, Phi_HeI_H);
+          dheating_H = dmean_H_primary * Eh_H;
+          if (Phi_HI_H > 0.) {
+            dmean_intensity[ION_H_n] += dmean_H_primary * Phi_HI_H;
+          }
+
+#ifdef HAS_HELIUM
+          if (Phi_HeI_H > 0. && x_He0 > 1.e-12 && AHe > 0.) {
+            dmean_intensity[ION_He_n] +=
+                (x_H0 / (AHe * x_He0)) * dmean_H_primary * Phi_HeI_H;
+          }
+
+          double Eh_He1, Phi_HI_He1, Phi_HeI_He1;
+          double Eh_He2, Phi_HI_He2, Phi_HeI_He2;
+          compute_secondaries(E0_He1, Eh_He1, Phi_HI_He1, Phi_HeI_He1);
+          compute_secondaries(E0_He2, Eh_He2, Phi_HI_He2, Phi_HeI_He2);
+
+          dheating_He =
+              dmean_He1_primary * Eh_He1 +
+              dmean_He2_primary * Eh_He2;
+
+          if (x_H0 > 1.e-12 && AHe > 0.) {
+            const double sec_H_from_He =
+                AHe * (x_He0 * dmean_He1_primary * Phi_HI_He1 +
+                       x_Hep * dmean_He2_primary * Phi_HI_He2);
+            dmean_intensity[ION_H_n] += sec_H_from_He / x_H0;
+          }
+          if (x_He0 > 1.e-12 && AHe > 0.) {
+            const double sec_He_from_He =
+                (x_He0 * dmean_He1_primary * Phi_HeI_He1 +
+                 x_Hep * dmean_He2_primary * Phi_HeI_He2) / x_He0;
+            dmean_intensity[ION_He_n] += sec_He_from_He;
+          }
+#endif
+        }
+      }
 
 #ifndef USE_LOCKFREE
       cell.lock();
@@ -196,6 +303,8 @@ protected:
     }
   }
 
+
+
 public:
   /**
    * @brief Constructor.
@@ -220,6 +329,8 @@ public:
             UnitConverter::to_SI< QUANTITY_FREQUENCY >(13.6, "eV")),
         _ionization_energy_He(
             UnitConverter::to_SI< QUANTITY_FREQUENCY >(24.6, "eV")),
+        _ionization_energy_Hep(
+            UnitConverter::to_SI< QUANTITY_FREQUENCY >(54.4, "eV")),
         _has_hydro(hydro), _log(log) {}
 
   /**
@@ -902,6 +1013,7 @@ public:
       : _box(restart_reader), _periodicity_flags(restart_reader),
         _ionization_energy_H(restart_reader.read< double >()),
         _ionization_energy_He(restart_reader.read< double >()),
+        _ionization_energy_Hep(restart_reader.read< double >()),
         _has_hydro(restart_reader.read< bool >()), _log(log) {
 
     {

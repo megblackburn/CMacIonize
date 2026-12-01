@@ -203,6 +203,8 @@ EmissivityValues EmissivityCalculator::calculate_emissivities(
                  ionization_variables.get_ionic_fraction(ION_O_p1);
     abund[OIII] = abundances.get_abundance(ELEMENT_O) *
                   ionization_variables.get_ionic_fraction(ION_O_p2);
+    abund[OIV] = abundances.get_abundance(ELEMENT_O) *
+                 ionization_variables.get_ionic_fraction(ION_O_p3);
 #endif
 
 #ifdef HAS_NEON
@@ -213,6 +215,10 @@ EmissivityValues EmissivityCalculator::calculate_emissivities(
                   ionization_variables.get_ionic_fraction(ION_Ne_p1);
     abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
                    ionization_variables.get_ionic_fraction(ION_Ne_p2);
+    abund[NeIV] = abundances.get_abundance(ELEMENT_Ne) *
+                  ionization_variables.get_ionic_fraction(ION_Ne_p3);
+    abund[NeV] = abundances.get_abundance(ELEMENT_Ne) *
+                 ionization_variables.get_ionic_fraction(ION_Ne_p4);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -311,6 +317,13 @@ EmissivityValues EmissivityCalculator::calculate_emissivities(
     eval.set_emissivity(EMISSIONLINE_OIII_88mu,
                         ntot * line_strengths[OIII][TRANSITION_0_to_1]);
 
+    // OIV
+    // ground state: 2P1/2
+    // excited states: 2P3/2, 4P1/2, 4P3/2, 4P5/2
+    eval.set_emissivity(EMISSIONLINE_OIV_26mu,
+                        ntot * line_strengths[OIV][TRANSITION_0_to_1]);
+
+
     // NeIII
     // Osterbrock & Ferland (2006), table 3.14
     // ground state: 3P2
@@ -322,6 +335,25 @@ EmissivityValues EmissivityCalculator::calculate_emissivities(
     eval.set_emissivity(EMISSIONLINE_NeIII_15mu,
                         ntot * line_strengths[NeIII][TRANSITION_0_to_1]);
 
+    // NeIV
+    // ground state: 4S3/2
+    // excited states: 2D5/2, 2D3/2, 2P1/2, 2P3/2
+    eval.set_emissivity(EMISSIONLINE_NeIV_2424,
+                        ntot * (line_strengths[NeIV][TRANSITION_0_to_1] +
+                                line_strengths[NeIV][TRANSITION_0_to_2]));
+
+    // NeV
+    // ground state: 3P0
+    // excited states: 3P1, 3P2, 1D2, 1S0
+    eval.set_emissivity(EMISSIONLINE_NeV_3346,
+                        ntot * line_strengths[NeV][TRANSITION_1_to_3]);
+    eval.set_emissivity(EMISSIONLINE_NeV_3426,
+                        ntot * line_strengths[NeV][TRANSITION_2_to_3]);
+    eval.set_emissivity(EMISSIONLINE_NeV_14mu,
+                        ntot * line_strengths[NeV][TRANSITION_1_to_2]);
+    eval.set_emissivity(EMISSIONLINE_NeV_24mu,
+                        ntot * line_strengths[NeV][TRANSITION_0_to_1]);
+                        
     // SII
     // Osterbrock & Ferland (2006), table 3.13
     // ground state: 4S3/2

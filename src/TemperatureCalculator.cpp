@@ -228,7 +228,7 @@ TemperatureCalculator::TemperatureCalculator(
 void TemperatureCalculator::compute_cooling_and_heating_balance(
     double &h0, double &he0, double &gain, double &loss, double T,
     IonizationVariables &ionization_variables,
-    const CoordinateVector<> cell_midpoint, const double jH, const double jHe, const double* j,
+    const CoordinateVector<> cell_midpoint, const double jH, const double jHe, const double jHe2, const double* j,
     const bool use_old_cooling,
     const Abundances &input_abundances, const double h[NUMBER_OF_HEATINGTERMS],
     double pahfac, double crfac, double crscale,
@@ -296,7 +296,7 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
   /// step 1: get the ionization equilibrium for hydrogen and helium
   double hep;
   IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
-      alphaH, alphaHe, alphaHe2, jH, jHe, n, AHe, T, h0, he0,hep,gammaH,gammaHe1,gammaHe2);
+      alphaH, alphaHe, alphaHe2, jH, jHe, jHe2, n, AHe, T, h0, he0,hep,gammaH,gammaHe1,gammaHe2);
 
   //set hydrogen ionic fraction
   ionization_variables.set_ionic_fraction(ION_H_n,h0);
@@ -568,7 +568,14 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
     const double loss_Hep_coll_ex = lambda_Heplus * ne * (hep * n * AHe);
     const double loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
    
+    #else
+    const double Lhep = 0.0;
+    const double Lhepp = 0.0;
+    const double loss_Hep_coll_ex = 0.0;
+    const double loss_He0_coll_ex = 0.0;
+
     #endif
+
 
     #ifdef DO_OUTPUT_COOLING
       ionization_variables.set_cooling(ION_H_n, Lhp);
@@ -683,10 +690,14 @@ void TemperatureCalculator::calculate_temperature(
   const double jH = jfac * ionization_variables.get_mean_intensity(ION_H_n);
 #ifdef HAS_HELIUM
   const double jHe = jfac * ionization_variables.get_mean_intensity(ION_He_n);
+  const double jHe2 = jfac * ionization_variables.get_mean_intensity(ION_He_p1);
 #else
   const double jHe = 0.;
+  const double jHe2 = 0.;
 #endif
 
+  // if the ionizing intensity is 0, the gas is trivially neutral and all
+  // coolants are in the ground state
   // if the ionizing intensity is 0, the gas is trivially neutral and all
   // coolants are in the ground state
   if (ionization_variables.get_number_density() == 0. || jH == 0.) {
@@ -702,12 +713,15 @@ void TemperatureCalculator::calculate_temperature(
 #ifdef HAS_CARBON
     ionization_variables.set_ionic_fraction(ION_C_p1, 1.);
     ionization_variables.set_ionic_fraction(ION_C_p2, 0.);
+    ionization_variables.set_ionic_fraction(ION_C_p3, 0.);
 #endif
 
 #ifdef HAS_NITROGEN
     ionization_variables.set_ionic_fraction(ION_N_n, 1.);
     ionization_variables.set_ionic_fraction(ION_N_p1, 0.);
     ionization_variables.set_ionic_fraction(ION_N_p2, 0.);
+    ionization_variables.set_ionic_fraction(ION_N_p3, 0.);
+    ionization_variables.set_ionic_fraction(ION_N_p4, 0.);
 #endif
 
 #ifdef HAS_OXYGEN
@@ -715,6 +729,8 @@ void TemperatureCalculator::calculate_temperature(
     ionization_variables.set_ionic_fraction(ION_O_p1, 0.);
     ionization_variables.set_ionic_fraction(ION_O_p2, 0.);
     ionization_variables.set_ionic_fraction(ION_O_p3, 0.);
+    ionization_variables.set_ionic_fraction(ION_O_p4, 0.);
+    ionization_variables.set_ionic_fraction(ION_O_p5, 0.);
 #endif
 
 #ifdef HAS_NEON
@@ -722,18 +738,24 @@ void TemperatureCalculator::calculate_temperature(
     ionization_variables.set_ionic_fraction(ION_Ne_p1, 0.);
     ionization_variables.set_ionic_fraction(ION_Ne_p2, 0.);
     ionization_variables.set_ionic_fraction(ION_Ne_p3, 0.);
+    ionization_variables.set_ionic_fraction(ION_Ne_p4, 0.);
+    ionization_variables.set_ionic_fraction(ION_Ne_p5, 0.);
+    ionization_variables.set_ionic_fraction(ION_Ne_p6, 0.);
+    ionization_variables.set_ionic_fraction(ION_Ne_p7, 0.);
 #endif
 
 #ifdef HAS_SULPHUR
     ionization_variables.set_ionic_fraction(ION_S_p1, 1.);
     ionization_variables.set_ionic_fraction(ION_S_p2, 0.);
     ionization_variables.set_ionic_fraction(ION_S_p3, 0.);
+    ionization_variables.set_ionic_fraction(ION_S_p4, 0.);
+    ionization_variables.set_ionic_fraction(ION_S_p5, 0.);
 #endif
 
 #ifdef HAS_MAGNESIUM
     ionization_variables.set_ionic_fraction(ION_Mg_p1, 1.);
-
 #endif
+
     // set the heating term values to zero
     for (int_fast32_t heating_term = 0; heating_term < NUMBER_OF_HEATINGTERMS;
          ++heating_term) {
@@ -741,6 +763,7 @@ void TemperatureCalculator::calculate_temperature(
     }
 
     return;
+
   }
 
   double crfac = _crfac * ionization_variables.get_cosmic_ray_factor();
@@ -763,7 +786,7 @@ void TemperatureCalculator::calculate_temperature(
     const double nH = ionization_variables.get_number_density();
 #ifdef HAS_HELIUM
 #ifdef VARIABLE_ABUNDANCES
-    const double AHe =
+const double AHe =
         ionization_variables.get_abundances().get_abundance(ELEMENT_He);
 #else
     const double AHe = _abundances.get_abundance(ELEMENT_He);
@@ -773,7 +796,7 @@ void TemperatureCalculator::calculate_temperature(
 #endif
     double hep;
     IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
-        alphaH, alphaHe,0.0, jH, jHe, nH, AHe, 8000., h0, he0,hep,0.0,0.0,0.0);
+        alphaH, alphaHe, 0.0, jH, jHe, 0.0, nH, AHe, 8000., h0, he0, hep, 0.0, 0.0, 0.0);
     if (crfac > 0. && h0 > _crlim) {
       // assume fully neutral
       ionization_variables.set_temperature(500.);
@@ -787,12 +810,15 @@ void TemperatureCalculator::calculate_temperature(
 #ifdef HAS_CARBON
       ionization_variables.set_ionic_fraction(ION_C_p1, 1.);
       ionization_variables.set_ionic_fraction(ION_C_p2, 0.);
+      ionization_variables.set_ionic_fraction(ION_C_p3, 0.);
 #endif
 
 #ifdef HAS_NITROGEN
       ionization_variables.set_ionic_fraction(ION_N_n, 1.);
       ionization_variables.set_ionic_fraction(ION_N_p1, 0.);
       ionization_variables.set_ionic_fraction(ION_N_p2, 0.);
+      ionization_variables.set_ionic_fraction(ION_N_p3, 0.);
+      ionization_variables.set_ionic_fraction(ION_N_p4, 0.);
 #endif
 
 #ifdef HAS_OXYGEN
@@ -800,6 +826,8 @@ void TemperatureCalculator::calculate_temperature(
       ionization_variables.set_ionic_fraction(ION_O_p1, 0.);
       ionization_variables.set_ionic_fraction(ION_O_p2, 0.);
       ionization_variables.set_ionic_fraction(ION_O_p3, 0.);
+      ionization_variables.set_ionic_fraction(ION_O_p4, 0.);
+      ionization_variables.set_ionic_fraction(ION_O_p5, 0.);
 #endif
 
 #ifdef HAS_NEON
@@ -807,12 +835,18 @@ void TemperatureCalculator::calculate_temperature(
       ionization_variables.set_ionic_fraction(ION_Ne_p1, 0.);
       ionization_variables.set_ionic_fraction(ION_Ne_p2, 0.);
       ionization_variables.set_ionic_fraction(ION_Ne_p3, 0.);
+      ionization_variables.set_ionic_fraction(ION_Ne_p4, 0.);
+      ionization_variables.set_ionic_fraction(ION_Ne_p5, 0.);
+      ionization_variables.set_ionic_fraction(ION_Ne_p6, 0.);
+      ionization_variables.set_ionic_fraction(ION_Ne_p7, 0.);
 #endif
 
 #ifdef HAS_SULPHUR
       ionization_variables.set_ionic_fraction(ION_S_p1, 1.);
       ionization_variables.set_ionic_fraction(ION_S_p2, 0.);
       ionization_variables.set_ionic_fraction(ION_S_p3, 0.);
+      ionization_variables.set_ionic_fraction(ION_S_p4, 0.);
+      ionization_variables.set_ionic_fraction(ION_S_p5, 0.);
 #endif
 
 #ifdef HAS_MAGNESIUM
@@ -844,38 +878,53 @@ void TemperatureCalculator::calculate_temperature(
  //   j[ion] = jfac * ionization_variables.get_mean_intensity(ion);
  // }
 
-  const double j[13] = {
+  const double j[28] = {
 #ifdef HAS_CARBON
       jfac * ionization_variables.get_mean_intensity(ION_C_p1),
       jfac * ionization_variables.get_mean_intensity(ION_C_p2),
+      jfac * ionization_variables.get_mean_intensity(ION_C_p3),
 #else
-      0., 0.,
+      0., 0., 0.,
 #endif
 #ifdef HAS_NITROGEN
       jfac * ionization_variables.get_mean_intensity(ION_N_n),
       jfac * ionization_variables.get_mean_intensity(ION_N_p1),
       jfac * ionization_variables.get_mean_intensity(ION_N_p2),
+      jfac * ionization_variables.get_mean_intensity(ION_N_p3),
+      jfac * ionization_variables.get_mean_intensity(ION_N_p4),
 #else
-      0., 0., 0.,
+      0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_OXYGEN
       jfac * ionization_variables.get_mean_intensity(ION_O_n),
       jfac * ionization_variables.get_mean_intensity(ION_O_p1),
+      jfac * ionization_variables.get_mean_intensity(ION_O_p2),
+      jfac * ionization_variables.get_mean_intensity(ION_O_p3),
+      jfac * ionization_variables.get_mean_intensity(ION_O_p4),
+      jfac * ionization_variables.get_mean_intensity(ION_O_p5),
 #else
-      0., 0.,
+      0., 0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_NEON
       jfac * ionization_variables.get_mean_intensity(ION_Ne_n),
       jfac * ionization_variables.get_mean_intensity(ION_Ne_p1),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p2),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p3),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p4),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p5),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p6),
+      jfac * ionization_variables.get_mean_intensity(ION_Ne_p7),
 #else
-      0., 0.,
+      0., 0., 0., 0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_SULPHUR
       jfac * ionization_variables.get_mean_intensity(ION_S_p1),
       jfac * ionization_variables.get_mean_intensity(ION_S_p2),
       jfac * ionization_variables.get_mean_intensity(ION_S_p3),
+      jfac * ionization_variables.get_mean_intensity(ION_S_p4),
+      jfac * ionization_variables.get_mean_intensity(ION_S_p5),
 #else
-      0., 0., 0.,
+      0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_MAGNESIUM
       jfac * ionization_variables.get_mean_intensity(ION_Mg_p1)
@@ -883,6 +932,7 @@ void TemperatureCalculator::calculate_temperature(
       0.
 #endif
   };
+
   // normalize the heating integrals
   double h[NUMBER_OF_HEATINGTERMS];
   for (int_fast32_t heating_term = 0; heating_term < NUMBER_OF_HEATINGTERMS;
@@ -908,7 +958,7 @@ void TemperatureCalculator::calculate_temperature(
     // ioneng
     double h01, he01, gain1, loss1;
     compute_cooling_and_heating_balance(
-        h01, he01, gain1, loss1, T1, ionization_variables, cell_midpoint, jH, jHe, j,
+        h01, he01, gain1, loss1, T1, ionization_variables, cell_midpoint, jH, jHe, jHe2, j,
         use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
@@ -917,14 +967,14 @@ void TemperatureCalculator::calculate_temperature(
     // ioneng
     double h02, he02, gain2, loss2;
     compute_cooling_and_heating_balance(
-        h02, he02, gain2, loss2, T2, ionization_variables, cell_midpoint, jH, jHe, j,
+        h02, he02, gain2, loss2, T2, ionization_variables, cell_midpoint, jH, jHe, jHe2, j,
         use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
 
     // ioneng - this one sets h0, he0, gain0 and loss0
     compute_cooling_and_heating_balance(
-        h0, he0, gain0, loss0, T0, ionization_variables, cell_midpoint, jH, jHe, j,
+        h0, he0, gain0, loss0, T0, ionization_variables, cell_midpoint, jH, jHe, jHe2, j,
         use_old_cooling,
         _abundances, h, _pahfac, crfac, _crscale, _line_cooling_data,
         _recombination_rates, _charge_transfer_rates, _collisional_rates, _radiative_cooling);
@@ -1120,7 +1170,7 @@ void TemperatureCalculator::calculate_temperature(
 #ifdef HAS_HELIUM
   ionization_variables.set_mean_intensity(ION_He_n, jHe);
 #endif
-  for (int_fast32_t ion = 0; ion < 13; ++ion) {
+  for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
     ionization_variables.set_mean_intensity(ion, j[ion]);
   }
 #endif

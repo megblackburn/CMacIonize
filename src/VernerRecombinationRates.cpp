@@ -202,16 +202,22 @@ double VernerRecombinationRates::get_recombination_rate(
   }
 
   case ION_He_p1: {
-    // He II diffuse emission is NOT accounted for and so must resort to case B recombination consistently
-    // He II is hydrogenic so case B is taken from Hui & Gnedin (1997)
+    // Verner & Ferland (1996) formula (4) with values from Table 1 (HeII) -> Case A
+    const double T1 = temperature / 1.259e1;
+    const double T2 = temperature / 2.814e6;
+    rate = 1.596e-10 / (std::sqrt(T1) * std::pow(1. + std::sqrt(T1), 0.252) *
+                        std::pow(1. + std::sqrt(T2), 1.748));
 
-    const double T_TR = 631515.0; // ionization threshold for He II in K
-    const double lambda = 2 * T_TR / temperature;
-    rate = 2.0 * 2.753e-14 * std::pow(lambda, 1.5) * std::pow(1. + std::pow(lambda / 2.74, 0.407), -2.242);
-
-    
+    if (!_apply_diffuse_field) {
+      // He II is hydrogenic so case B is taken from Hui & Gnedin (1997)
+      const double T_TR = 631515.0; // ionization threshold for He II in K
+      const double lambda = 2 * T_TR / temperature;
+      rate = 2.0 * 2.753e-14 * std::pow(lambda, 1.5) *
+             std::pow(1. + std::pow(lambda / 2.74, 0.407), -2.242);
+    }
     break;
   }
+
 
 #endif
 
@@ -238,6 +244,11 @@ double VernerRecombinationRates::get_recombination_rate(
                std::pow(T4, -1.5) * std::exp(-0.4101 * T4_inv);
     break;
   }
+  case ION_C_p3: {
+    rate = get_recombination_rate_verner(6, 2, temperature);
+    break;
+  }
+
 #endif
 
 #ifdef HAS_NITROGEN
@@ -272,6 +283,15 @@ double VernerRecombinationRates::get_recombination_rate(
                std::pow(T4, -1.5) * std::exp(-0.6127 * T4_inv);
     break;
   }
+  case ION_N_p3: {
+    rate = get_recombination_rate_verner(7, 3, temperature);
+    break;
+  }
+  case ION_N_p4: {
+    rate = get_recombination_rate_verner(7, 2, temperature);
+    break;
+  }
+
 #endif
 
 #ifdef HAS_OXYGEN
@@ -326,6 +346,15 @@ double VernerRecombinationRates::get_recombination_rate(
       break;
     }
   }
+  case ION_O_p4: {
+    rate = get_recombination_rate_verner(8, 3, temperature);
+    break;
+  }
+  case ION_O_p5: {
+    rate = get_recombination_rate_verner(8, 2, temperature);
+    break;
+  }
+
 #endif
 
 #ifdef HAS_NEON
@@ -372,6 +401,23 @@ double VernerRecombinationRates::get_recombination_rate(
     break;
 
   }
+  case ION_Ne_p4: {
+    rate = get_recombination_rate_verner(10, 5, temperature);
+    break;
+  }
+  case ION_Ne_p5: {
+    rate = get_recombination_rate_verner(10, 4, temperature);
+    break;
+  }
+  case ION_Ne_p6: {
+    rate = get_recombination_rate_verner(10, 3, temperature);
+    break;
+  }
+  case ION_Ne_p7: {
+    rate = get_recombination_rate_verner(10, 2, temperature);
+    break;
+  }
+
 #endif
 
 #ifdef HAS_SULPHUR
@@ -405,6 +451,15 @@ double VernerRecombinationRates::get_recombination_rate(
                std::pow(temperature, -1.5);
     break;
   }
+  case ION_S_p4: {
+    rate = get_recombination_rate_verner(16, 11, temperature);
+    break;
+  }
+  case ION_S_p5: {
+    rate = get_recombination_rate_verner(16, 10, temperature);
+    break;
+  }
+
 #endif
 
   default:

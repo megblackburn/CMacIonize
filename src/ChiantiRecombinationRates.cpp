@@ -205,110 +205,84 @@ double ChiantiRecombinationRates::get_recombination_rate(
   switch (ion) {
 
   case ION_H_n: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 
 #ifdef HAS_HELIUM
   case ION_He_n: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 
   case ION_He_p1: {
-    // He II diffuse emission is NOT accounted for and so must resort to case B recombination consistently
-    // He II is hydrogenic so case B is taken from Hui & Gnedin (1997)
-    const double T_TR = 631515.0; // ionization threshold for He II in K
-    const double lambda = 2 * T_TR / temperature;
-    rate = 2.0 * 2.753e-14 * std::pow(lambda, 1.5) * std::pow(1. + std::pow(lambda / 2.74, 0.407), -2.242);
-
-    
+    // Use total (Case A) recombination from HeII.dat since He II diffuse
+    // emission is explicitly tracked in CombinedDiffuseSources.
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
-
 #endif
 
 #ifdef HAS_CARBON
-  case ION_C_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_C_p2: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+  case ION_C_p1:
+  case ION_C_p2:
+  case ION_C_p3: {
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
 
 #ifdef HAS_NITROGEN
-  case ION_N_n: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_N_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_N_p2: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+  case ION_N_n:
+  case ION_N_p1:
+  case ION_N_p2:
+  case ION_N_p3:
+  case ION_N_p4: {
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
 
 #ifdef HAS_OXYGEN
-  case ION_O_n: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_O_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_O_p2: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_O_p3: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+  case ION_O_n:
+  case ION_O_p1:
+  case ION_O_p2:
+  case ION_O_p3:
+  case ION_O_p4:
+  case ION_O_p5: {
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
 
 #ifdef HAS_NEON
   case ION_Ne_n:
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  case ION_Ne_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_Ne_p2: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_Ne_p3: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+  case ION_Ne_p1:
+  case ION_Ne_p2:
+  case ION_Ne_p3:
+  case ION_Ne_p4:
+  case ION_Ne_p5:
+  case ION_Ne_p6:
+  case ION_Ne_p7: {
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
 
 #ifdef HAS_SULPHUR
-  case ION_S_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_S_p2: {
-    rate = get_recombination_rate_chianti(ion,temperature);
-    break;
-  }
-  case ION_S_p3: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+  case ION_S_p1:
+  case ION_S_p2:
+  case ION_S_p3:
+  case ION_S_p4:
+  case ION_S_p5: {
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
 
 #ifdef HAS_MAGNESIUM
   case ION_Mg_p1: {
-    rate = get_recombination_rate_chianti(ion,temperature);
+    rate = get_recombination_rate_chianti(ion, temperature);
     break;
   }
 #endif
@@ -318,7 +292,6 @@ double ChiantiRecombinationRates::get_recombination_rate(
   }
   // convert cm^3s^-1 to m^3s^-1
   rate *= 1.e-6;
-
 
   // some rates become negative for large T: make sure we don't use these
   // values

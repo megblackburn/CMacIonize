@@ -41,6 +41,7 @@
 #include <iostream>
 #include <gsl/gsl_odeiv2.h>
 #include <gsl/gsl_errno.h>
+#include <gsl/gsl_poly.h>
 
 // Report meaningful solver failures separately from tiny, routine output floors.
 static double bounded_chemistry_fraction(double x) {
@@ -114,12 +115,14 @@ void IonizationStateCalculator::calculate_ionization_state(
 
 #ifdef HAS_HELIUM
   const double jHe = jfac * ionization_variables.get_mean_intensity(ION_He_n);
+  const double jHe2 = jfac * ionization_variables.get_mean_intensity(ION_He_p1);
   //cmac_assert(jHe >= 0.);
 #endif
 
   double jH_eff = jH;
   #ifdef HAS_HELIUM
     double jHe_eff = jHe;
+    double jHe2_eff = jHe2;
   #endif
   double xi_cr = ionization_variables.get_cosmic_ray_ionization_rate();
   if (xi_cr > 0.) {
@@ -184,14 +187,15 @@ void IonizationStateCalculator::calculate_ionization_state(
 
       const double max_ne_ratio = 1.0 + 2.0 * AHe;
       if (do_time_averaging) {
-        compute_time_dependent_averaged_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, ntot,
+        compute_time_dependent_averaged_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, jHe2_eff, ntot,
                                                 AHe, T, h0, he0, hep, h02, he02, hep2, gammaH, gammaHe1,
                                                  gammaHe2,timestep);
         ionization_variables.set_squared_ionized_fraction(ION_H_n, std::min(max_ne_ratio, std::max(h02, 0.0)));
         ionization_variables.set_squared_ionized_fraction(ION_He_n, std::min(max_ne_ratio, std::max(he02, 0.0)));
+        ionization_variables.set_squared_ionized_fraction(ION_He_p1, std::min(max_ne_ratio, std::max(hep2, 0.0)));
         
       } else {
-        compute_time_dependent_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, ntot,
+        compute_time_dependent_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, jHe2_eff, ntot,
                                                   AHe, T, h0, he0, hep, gammaH, gammaHe1,
                                                   gammaHe2,timestep);
           const double h1 = std::max(0.0, 1.0 - h0);
@@ -200,10 +204,10 @@ void IonizationStateCalculator::calculate_ionization_state(
 
           ionization_variables.set_squared_ionized_fraction(ION_H_n, std::min(max_ne_ratio, std::max(h1 * ne_over_nH, 0.0)));
           ionization_variables.set_squared_ionized_fraction(ION_He_n, std::min(max_ne_ratio, std::max(hep * ne_over_nH, 0.0)));
-
+          ionization_variables.set_squared_ionized_fraction(ION_He_p1, std::min(max_ne_ratio, std::max(hepp * ne_over_nH, 0.0)));
         }
       } else {
-      compute_ionization_states_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, ntot,
+      compute_ionization_states_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, jHe2_eff, ntot,
                                                 AHe, T, h0, he0, hep, gammaH, gammaHe1,
                                                  gammaHe2);
       }
@@ -259,43 +263,56 @@ void IonizationStateCalculator::calculate_ionization_state(
 #endif
     const double T4 = T * 1.e-4;
 
-    const double j_metals[13] = {
+    const double j_metals[28] = {
 #ifdef HAS_CARBON
-        jfac*ionization_variables.get_mean_intensity(ION_C_p1),
-        jfac*ionization_variables.get_mean_intensity(ION_C_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_C_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_C_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_C_p3),
 #else
-        0., 0.,
+        0., 0., 0.,
 #endif
 #ifdef HAS_NITROGEN
-        jfac*ionization_variables.get_mean_intensity(ION_N_n),
-        jfac*ionization_variables.get_mean_intensity(ION_N_p1),
-        jfac*ionization_variables.get_mean_intensity(ION_N_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_N_n),
+        jfac * ionization_variables.get_mean_intensity(ION_N_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_N_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_N_p3),
+        jfac * ionization_variables.get_mean_intensity(ION_N_p4),
 #else
-        0., 0.,
-        0.,
+        0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_OXYGEN
-        jfac*ionization_variables.get_mean_intensity(ION_O_n),
-        jfac*ionization_variables.get_mean_intensity(ION_O_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_O_n),
+        jfac * ionization_variables.get_mean_intensity(ION_O_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_O_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_O_p3),
+        jfac * ionization_variables.get_mean_intensity(ION_O_p4),
+        jfac * ionization_variables.get_mean_intensity(ION_O_p5),
 #else
-        0., 0.,
+        0., 0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_NEON
-        jfac*ionization_variables.get_mean_intensity(ION_Ne_n),
-        jfac*ionization_variables.get_mean_intensity(ION_Ne_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_n),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p3),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p4),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p5),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p6),
+        jfac * ionization_variables.get_mean_intensity(ION_Ne_p7),
 #else
-        0., 0.,
+        0., 0., 0., 0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_SULPHUR
-        jfac*ionization_variables.get_mean_intensity(ION_S_p1),
-        jfac*ionization_variables.get_mean_intensity(ION_S_p2),
-        jfac*ionization_variables.get_mean_intensity(ION_S_p3),
+        jfac * ionization_variables.get_mean_intensity(ION_S_p1),
+        jfac * ionization_variables.get_mean_intensity(ION_S_p2),
+        jfac * ionization_variables.get_mean_intensity(ION_S_p3),
+        jfac * ionization_variables.get_mean_intensity(ION_S_p4),
+        jfac * ionization_variables.get_mean_intensity(ION_S_p5),
 #else
-        0., 0.,
-        0.,
+        0., 0., 0., 0., 0.,
 #endif
 #ifdef HAS_MAGNESIUM
-        jfac*ionization_variables.get_mean_intensity(ION_Mg_p1)
+        jfac * ionization_variables.get_mean_intensity(ION_Mg_p1)
 #else
         0.
 #endif
@@ -435,68 +452,94 @@ void IonizationStateCalculator::compute_ionization_states_metals(
 #ifdef HAS_CARBON
   const double jCp1 = j_metals[0];
   const double jCp2 = j_metals[1];
+  const double jCp3 = j_metals[2];
 #endif
 
 #ifdef HAS_NITROGEN
-  const double jNn = j_metals[2];
-  const double jNp1 = j_metals[3];
-  const double jNp2 = j_metals[4];
+  const double jNn = j_metals[3];
+  const double jNp1 = j_metals[4];
+  const double jNp2 = j_metals[5];
+  const double jNp3 = j_metals[6];
+  const double jNp4 = j_metals[7];
 #endif
 
 #ifdef HAS_OXYGEN
-  const double jOn = j_metals[5];
-  const double jOp1 = j_metals[6];
+  const double jOn = j_metals[8];
+  const double jOp1 = j_metals[9];
+  const double jOp2 = j_metals[10];
+  const double jOp3 = j_metals[11];
+  const double jOp4 = j_metals[12];
+  const double jOp5 = j_metals[13];
 #endif
 
 #ifdef HAS_NEON
-  const double jNen = j_metals[7];
-  const double jNep1 = j_metals[8];
+  const double jNen = j_metals[14];
+  const double jNep1 = j_metals[15];
+  const double jNep2 = j_metals[16];
+  const double jNep3 = j_metals[17];
+  const double jNep4 = j_metals[18];
+  const double jNep5 = j_metals[19];
+  const double jNep6 = j_metals[20];
+  const double jNep7 = j_metals[21];
 #endif
 
 #ifdef HAS_SULPHUR
-  const double jSp1 = j_metals[9];
-  const double jSp2 = j_metals[10];
-  const double jSp3 = j_metals[11];
+  const double jSp1 = j_metals[22];
+  const double jSp2 = j_metals[23];
+  const double jSp3 = j_metals[24];
+  const double jSp4 = j_metals[25];
+  const double jSp5 = j_metals[26];
 #endif
 
 #ifdef HAS_MAGNESIUM
-  const double jMgp1 = j_metals[12];
+  const double jMgp1 = j_metals[27];
 #endif
 
 #ifdef HAS_CARBON
-  const double alphaC[2] = {
+  const double alphaC[3] = {
       recombination_rates.get_recombination_rate(ION_C_p1, T),
-      recombination_rates.get_recombination_rate(ION_C_p2, T)};
+      recombination_rates.get_recombination_rate(ION_C_p2, T),
+      recombination_rates.get_recombination_rate(ION_C_p3, T)};
 #endif
 
 #ifdef HAS_NITROGEN
-  const double alphaN[3] = {
+  const double alphaN[5] = {
       recombination_rates.get_recombination_rate(ION_N_n, T),
       recombination_rates.get_recombination_rate(ION_N_p1, T),
-      recombination_rates.get_recombination_rate(ION_N_p2, T)};
+      recombination_rates.get_recombination_rate(ION_N_p2, T),
+      recombination_rates.get_recombination_rate(ION_N_p3, T),
+      recombination_rates.get_recombination_rate(ION_N_p4, T)};
 #endif
 
 #ifdef HAS_OXYGEN
-  const double alphaO[4] = {
+  const double alphaO[6] = {
       recombination_rates.get_recombination_rate(ION_O_n, T),
       recombination_rates.get_recombination_rate(ION_O_p1, T),
       recombination_rates.get_recombination_rate(ION_O_p2, T),
-      recombination_rates.get_recombination_rate(ION_O_p3, T)};
+      recombination_rates.get_recombination_rate(ION_O_p3, T),
+      recombination_rates.get_recombination_rate(ION_O_p4, T),
+      recombination_rates.get_recombination_rate(ION_O_p5, T)};
 #endif
 
 #ifdef HAS_NEON
-  const double alphaNe[4] = {
+  const double alphaNe[8] = {
       recombination_rates.get_recombination_rate(ION_Ne_n, T),
       recombination_rates.get_recombination_rate(ION_Ne_p1, T),
       recombination_rates.get_recombination_rate(ION_Ne_p2, T),
-      recombination_rates.get_recombination_rate(ION_Ne_p3, T)};
+      recombination_rates.get_recombination_rate(ION_Ne_p3, T),
+      recombination_rates.get_recombination_rate(ION_Ne_p4, T),
+      recombination_rates.get_recombination_rate(ION_Ne_p5, T),
+      recombination_rates.get_recombination_rate(ION_Ne_p6, T),
+      recombination_rates.get_recombination_rate(ION_Ne_p7, T)};
 #endif
 
 #ifdef HAS_SULPHUR
-  const double alphaS[3] = {
+  const double alphaS[5] = {
       recombination_rates.get_recombination_rate(ION_S_p1, T),
       recombination_rates.get_recombination_rate(ION_S_p2, T),
-      recombination_rates.get_recombination_rate(ION_S_p3, T)};
+      recombination_rates.get_recombination_rate(ION_S_p3, T),
+      recombination_rates.get_recombination_rate(ION_S_p4, T),
+      recombination_rates.get_recombination_rate(ION_S_p5, T)};
 #endif
 
 #ifdef HAS_MAGNESIUM
@@ -516,10 +559,13 @@ void IonizationStateCalculator::compute_ionization_states_metals(
                  ION_C_p2, T4) +
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_C_p2, T4));
+  const double C43 = (jCp3 + ne*collisional_rates.get_collisional_rate(ION_C_p3, T)) / (ne * alphaC[2]);
   const double C31 = C32 * C21;
-  const double sumC_inv = 1. / (1. + C21 + C31);
-  ionization_variables.set_ionic_fraction(ION_C_p1, 1.0 - (C21 * sumC_inv) - (C31 * sumC_inv));
+  const double C41 = C43 * C31;
+  const double sumC_inv = 1. / (1. + C21 + C31 + C41);
+  ionization_variables.set_ionic_fraction(ION_C_p1, 1.0 - (C21 * sumC_inv) - (C31 * sumC_inv) - (C41 * sumC_inv));
   ionization_variables.set_ionic_fraction(ION_C_p2, C21 * sumC_inv);
+  ionization_variables.set_ionic_fraction(ION_C_p3, C31 * sumC_inv);
 #endif
 
 #ifdef HAS_NITROGEN
@@ -544,14 +590,19 @@ void IonizationStateCalculator::compute_ionization_states_metals(
                  ION_N_p2, T4) +
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_N_p2, T4));
+  const double N54 = (jNp3 + ne*collisional_rates.get_collisional_rate(ION_N_p3, T)) / (ne * alphaN[3]);
+  const double N65 = (jNp4 + ne*collisional_rates.get_collisional_rate(ION_N_p4, T)) / (ne * alphaN[4]);
   const double N31 = N32 * N21;
   const double N41 = N43 * N31;
-  const double sumN_inv = 1. / (1. + N21 + N31 + N41);
-  ionization_variables.set_ionic_fraction(ION_N_n, 1 - (N21 * sumN_inv) - (N31 * sumN_inv) - (N41 * sumN_inv));
+  const double N51 = N54 * N41;
+  const double N61 = N65 * N51;
+  const double sumN_inv = 1. / (1. + N21 + N31 + N41 + N51 + N61);
+  ionization_variables.set_ionic_fraction(ION_N_n, 1.0 - (N21 * sumN_inv) - (N31 * sumN_inv) - (N41 * sumN_inv) - (N51 * sumN_inv) - (N61 * sumN_inv));
   ionization_variables.set_ionic_fraction(ION_N_p1, N21 * sumN_inv);
   ionization_variables.set_ionic_fraction(ION_N_p2, N31 * sumN_inv);
+  ionization_variables.set_ionic_fraction(ION_N_p3, N41 * sumN_inv);
+  ionization_variables.set_ionic_fraction(ION_N_p4, N51 * sumN_inv);
 #endif
-
 #ifdef HAS_OXYGEN
   // Oxygen
 
@@ -570,37 +621,38 @@ void IonizationStateCalculator::compute_ionization_states_metals(
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_O_p1, T4));
 
-
   const double O43 =
-     (ne*collisional_rates.get_collisional_rate(ION_O_p2, T))/
-     (ne*alphaO[2] +
+      (jOp2 + ne*collisional_rates.get_collisional_rate(ION_O_p2, T)) /
+      (ne*alphaO[2] +
        nh0 * charge_transfer_rates.get_charge_transfer_recombination_rate_H(
                  ION_O_p2, T4) +
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_O_p2, T4));
 
-
   const double O54 =
-      (ne*collisional_rates.get_collisional_rate(ION_O_p3, T))/
-            (ne*alphaO[3] +
-          nh0 * charge_transfer_rates.get_charge_transfer_recombination_rate_H(
-                                 ION_O_p3, T4) +
-            nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
-                        ION_O_p3, T4));
+      (jOp3 + ne*collisional_rates.get_collisional_rate(ION_O_p3, T)) /
+      (ne*alphaO[3] +
+       nh0 * charge_transfer_rates.get_charge_transfer_recombination_rate_H(
+                 ION_O_p3, T4) +
+       nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
+                  ION_O_p3, T4));
 
+  const double O65 = (jOp4 + ne*collisional_rates.get_collisional_rate(ION_O_p4, T)) / (ne * alphaO[4]);
+  const double O76 = (jOp5 + ne*collisional_rates.get_collisional_rate(ION_O_p5, T)) / (ne * alphaO[5]);
 
   const double O31 = O32 * O21;
   const double O41 = O43 * O31;
   const double O51 = O54 * O41;
-  const double sumO_inv = 1. / (1. + O21 + O31 + O41 + O51);
+  const double O61 = O65 * O51;
+  const double O71 = O76 * O61;
+  const double sumO_inv = 1. / (1. + O21 + O31 + O41 + O51 + O61 + O71);
 
-
-
-  ionization_variables.set_ionic_fraction(ION_O_n, 1.0 - (O21 * sumO_inv) - (O31 * sumO_inv) - (O41 * sumO_inv) - (O51 * sumO_inv));
+  ionization_variables.set_ionic_fraction(ION_O_n, 1.0 - (O21 * sumO_inv) - (O31 * sumO_inv) - (O41 * sumO_inv) - (O51 * sumO_inv) - (O61 * sumO_inv) - (O71 * sumO_inv));
   ionization_variables.set_ionic_fraction(ION_O_p1, O21 * sumO_inv);
   ionization_variables.set_ionic_fraction(ION_O_p2, O31 * sumO_inv);
   ionization_variables.set_ionic_fraction(ION_O_p3, O41 * sumO_inv);
-
+  ionization_variables.set_ionic_fraction(ION_O_p4, O51 * sumO_inv);
+  ionization_variables.set_ionic_fraction(ION_O_p5, O61 * sumO_inv);
 
 #endif
 
@@ -614,29 +666,37 @@ void IonizationStateCalculator::compute_ionization_states_metals(
                  ION_Ne_p1, T4) +
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_Ne_p1, T4));
-  const double Ne43 = (ne*collisional_rates.get_collisional_rate(ION_Ne_p2, T)) /
-       (ne*alphaNe[2] +
-         nh0 * charge_transfer_rates.get_charge_transfer_recombination_rate_H(
-                   ION_Ne_p2, T4) +
-         nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
-                    ION_Ne_p2, T4));
+  const double Ne43 =
+      (jNep2 + ne*collisional_rates.get_collisional_rate(ION_Ne_p2, T)) /
+      (ne*alphaNe[2] +
+       nh0 * charge_transfer_rates.get_charge_transfer_recombination_rate_H(
+                 ION_Ne_p2, T4) +
+       nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
+                  ION_Ne_p2, T4));
 
-  const double Ne54 = (ne*collisional_rates.get_collisional_rate(ION_Ne_p3, T)) /
-        (ne*alphaNe[3]);
+  const double Ne54 = (jNep3 + ne*collisional_rates.get_collisional_rate(ION_Ne_p3, T)) / (ne * alphaNe[3]);
+  const double Ne65 = (jNep4 + ne*collisional_rates.get_collisional_rate(ION_Ne_p4, T)) / (ne * alphaNe[4]);
+  const double Ne76 = (jNep5 + ne*collisional_rates.get_collisional_rate(ION_Ne_p5, T)) / (ne * alphaNe[5]);
+  const double Ne87 = (jNep6 + ne*collisional_rates.get_collisional_rate(ION_Ne_p6, T)) / (ne * alphaNe[6]);
+  const double Ne98 = (jNep7 + ne*collisional_rates.get_collisional_rate(ION_Ne_p7, T)) / (ne * alphaNe[7]);
+
   const double Ne31 = Ne32 * Ne21;
   const double Ne41 = Ne43 * Ne31;
   const double Ne51 = Ne54 * Ne41;
-  const double sumNe_inv = 1. / (1. + Ne21 + Ne31 + Ne41 + Ne51);
+  const double Ne61 = Ne65 * Ne51;
+  const double Ne71 = Ne76 * Ne61;
+  const double Ne81 = Ne87 * Ne71;
+  const double Ne91 = Ne98 * Ne81;
+  const double sumNe_inv = 1. / (1. + Ne21 + Ne31 + Ne41 + Ne51 + Ne61 + Ne71 + Ne81 + Ne91);
 
-  //if (std::isnan(sumNe_inv) || std::isinf(sumNe_inv)) {
-  //  std::cout << "FOR T OF" << T << " " << Ne21 << " " << jNen << " " << alphaNe[0] << " " << ne << std::endl;
-  //  std::cout << "COL RATE " << collisional_rates.get_collisional_rate(ION_Ne_n, T) << std::endl;
-  //}
-
-  ionization_variables.set_ionic_fraction(ION_Ne_n, 1.0 - (Ne21 * sumNe_inv) - (Ne31 * sumNe_inv) - (Ne41 * sumNe_inv) - (Ne51 * sumNe_inv));
+  ionization_variables.set_ionic_fraction(ION_Ne_n, 1.0 - (Ne21 * sumNe_inv) - (Ne31 * sumNe_inv) - (Ne41 * sumNe_inv) - (Ne51 * sumNe_inv) - (Ne61 * sumNe_inv) - (Ne71 * sumNe_inv) - (Ne81 * sumNe_inv) - (Ne91 * sumNe_inv));
   ionization_variables.set_ionic_fraction(ION_Ne_p1, Ne21 * sumNe_inv);
   ionization_variables.set_ionic_fraction(ION_Ne_p2, Ne31 * sumNe_inv);
-  ionization_variables.set_ionic_fraction(ION_Ne_p3, Ne41 *sumNe_inv);
+  ionization_variables.set_ionic_fraction(ION_Ne_p3, Ne41 * sumNe_inv);
+  ionization_variables.set_ionic_fraction(ION_Ne_p4, Ne51 * sumNe_inv);
+  ionization_variables.set_ionic_fraction(ION_Ne_p5, Ne61 * sumNe_inv);
+  ionization_variables.set_ionic_fraction(ION_Ne_p6, Ne71 * sumNe_inv);
+  ionization_variables.set_ionic_fraction(ION_Ne_p7, Ne81 * sumNe_inv);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -660,12 +720,18 @@ void IonizationStateCalculator::compute_ionization_states_metals(
                  ION_S_p3, T4) +
        nhe0 * charge_transfer_rates.get_charge_transfer_recombination_rate_He(
                   ION_S_p3, T4));
+  const double S54 = (jSp4 + ne*collisional_rates.get_collisional_rate(ION_S_p4, T)) / (ne * alphaS[3]);
+  const double S65 = (jSp5 + ne*collisional_rates.get_collisional_rate(ION_S_p5, T)) / (ne * alphaS[4]);
   const double S31 = S32 * S21;
   const double S41 = S43 * S31;
-  const double sumS_inv = 1. / (1. + S21 + S31 + S41);
-  ionization_variables.set_ionic_fraction(ION_S_p1, 1.0 - (S21 * sumS_inv) - (S31 * sumS_inv) - (S41 * sumS_inv));
+  const double S51 = S54 * S41;
+  const double S61 = S65 * S51;
+  const double sumS_inv = 1. / (1. + S21 + S31 + S41 + S51 + S61);
+  ionization_variables.set_ionic_fraction(ION_S_p1, 1.0 - (S21 * sumS_inv) - (S31 * sumS_inv) - (S41 * sumS_inv) - (S51 * sumS_inv) - (S61 * sumS_inv));
   ionization_variables.set_ionic_fraction(ION_S_p2, S21 * sumS_inv);
   ionization_variables.set_ionic_fraction(ION_S_p3, S31 * sumS_inv);
+  ionization_variables.set_ionic_fraction(ION_S_p4, S41 * sumS_inv);
+  ionization_variables.set_ionic_fraction(ION_S_p5, S51 * sumS_inv);
 #endif
 
 #ifdef HAS_MAGNESIUM
@@ -868,12 +934,12 @@ void IonizationStateCalculator::calculate_ionization_state(
  */
 void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
     const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-    const double jHe, const double nH, const double AHe, const double T,
+    const double jHe, const double jHe2, const double nH, const double AHe, const double T,
     double &h0, double &he0, double &hep, const double gammaH, const double gammaHe1,
     const double gammaHe2) {
 
 
-  if ((jH == 0) && (jHe == 0) && (gammaH < 1e-25) && (gammaHe1 < 1e-25) && (gammaHe2 < 1e-25)) {
+  if ((jH == 0) && (jHe == 0) && (jHe2 == 0) && (gammaH < 1e-25) && (gammaHe1 < 1e-25) && (gammaHe2 < 1e-25)) {
     h0 = 0.999999;
     he0 = 0.999999;
     hep = 0.0;
@@ -881,7 +947,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
   }
 
 
-  if ((jH > 0 ) && (jHe ==0) && (gammaHe1 < 1e-25)) {
+  if ((jH > 0 ) && (jHe ==0) && (jHe2 == 0) && (gammaHe1 < 1e-25)) {
     he0 = 0.9999;
     hep = 0.0001;
     double hepp = 0.0;
@@ -956,47 +1022,52 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
 
   // again, by using this value we make sure we have at least one iteration
   he0 = 0.9*he0old;
+  double hepold = 0.0;
+  hep = 1.0 - he0;
   uint_fast8_t niter = 0;
 
-  while (std::abs(h0 - h0old) > 1.e-4 * h0old &&
-         std::abs(he0 - he0old) > 1.e-4 * he0old) {
+  // precompute temperature- and radiation-dependent cubic coefficients
+  const double P3 = gammaHe1 * gammaHe2 + alphaHe * gammaHe2 + alphaHe * alphaHe2;
+  const double K2 = jHe * gammaHe2 + gammaHe1 * jHe2 + alphaHe * jHe2;
+  const double K1 = jHe * jHe2;
+
+  while ((std::abs(h0 - h0old) > 1.e-4 * h0old &&
+          std::abs(he0 - he0old) > 1.e-4 * he0old) ||
+         std::abs(hep - hepold) > 1.e-4 * hepold) {
     ++niter;
     h0old = h0;
     he0old = he0;
+    hepold = hep;
 
+    // exact cubic P3 * ne^3 + P2 * ne^2 + P1 * ne + P0 = 0 for coupled He0-He+-He++
+    const double nh_ion = nH * (1. - h0);
+    const double P2 = K2 - nh_ion * P3 - nH * AHe * alphaHe * (alphaHe2 + 2. * gammaHe2);
+    const double P1 = K1 - nh_ion * K2 - 2. * nH * AHe * alphaHe * jHe2;
+    const double P0 = -nh_ion * K1;
 
+    double r0 = 0., r1 = 0., r2 = 0.;
+    const int nroots = gsl_poly_solve_cubic(P2 / P3, P1 / P3, P0 / P3, &r0, &r1, &r2);
+    double ne = (nroots == 3) ? r2 : r0;
+    ne = std::max(0., ne);
 
-
-//calculate Helium neutral fraction and helium+ fraction
-
-    const double Bhe = nH*(1-h0 + AHe*alphaHe2/(alphaHe2+gammaHe2) + 2*gammaHe2*AHe/(alphaHe2+gammaHe2));
-    const double Che = alphaHe2*AHe/(gammaHe2 + alphaHe2) + 2*gammaHe2*AHe/(alphaHe2+gammaHe2);
-    const double Dhe = Che*nH*alphaHe*alphaHe2/(alphaHe2+gammaHe2) + nH*Che*gammaHe1;
-    const double Ehe = -Che*nH*alphaHe*alphaHe2/(alphaHe2+gammaHe2) - Bhe*alphaHe*alphaHe2/(alphaHe2+gammaHe2) - Bhe*gammaHe1 - jHe;
-    const double Fhe = Bhe*alphaHe*alphaHe2/(alphaHe2+gammaHe2);
-
-    he0 = (-1.0*Ehe - std::sqrt(Ehe * Ehe - 4. * Dhe*Fhe)) /
-          (2. * Dhe);
-
-    double hepp = (1.0-he0)*gammaHe2/(alphaHe2+gammaHe2);
-
-    hep = (1.0 - he0 - hepp);
-
-
-
-    double ne = nH*(1 - h0) + 2*hepp*AHe*nH + hep*AHe*nH;
-
-
+    const double denom = ne * ne * P3 + ne * K2 + K1;
+    double hepp = 0.;
+    if (denom > 0.) {
+      he0 = (ne * ne * alphaHe * alphaHe2) / denom;
+      hep = (ne * alphaHe2 * (ne * gammaHe1 + jHe)) / denom;
+      hepp = ((ne * gammaHe1 + jHe) * (ne * gammaHe2 + jHe2)) / denom;
+    } else {
+      he0 = 1.;
+      hep = 0.;
+      hepp = 0.;
+    }
 
     // calculate a new guess for C_H
     const double pHots = 1. / (1. + 77. * he0 / std::sqrt(T) / h0old);
     // make sure pHots is not NaN
     cmac_assert(pHots == pHots);
 
-
-
-    // find the hydrogen neutral fraction -
-
+    // find the hydrogen neutral fraction
     double ots = AHe*ne*hep*pHots*alpha_e_2sP;
 
     h0 = (ne*alphaH - ots)/(jH + ne*alphaH + ne*gammaH);
@@ -1006,6 +1077,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
       // convergence
       h0 = 0.5 * (h0 + h0old);
       he0 = 0.5 * (he0 + he0old);
+      hep = 0.5 * (hep + hepold);
     }
     if (niter > 200) {
       if ((h0 < 1e-6)) {
@@ -1013,7 +1085,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
       } else {
         std::cout << "UH OH " << std::endl;
         std::cout << alphaH << " " << alphaHe << " " << alphaHe2 << " " << gammaH << " " << gammaHe1 << " " << alphaHe2 << std::endl;
-        std::cout << jH << " " << jHe << std::endl;
+        std::cout << jH << " " << jHe << " " << jHe2 << std::endl;
         std::cout << T << " " << nH << std::endl;
         std::cout << h0 << " " << he0 << std::endl;
         cmac_error("Too many iterations in ionization loop!");
@@ -1024,7 +1096,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
   }
   if (h0 != h0){
     std::cout << alphaH << " " << alphaHe << " " << alphaHe2 << " " << gammaH << " " << gammaHe1 << " " << gammaHe2 << std::endl;
-    std::cout << jH << " " << jHe << std::endl;
+    std::cout << jH << " " << jHe << " " << jHe2 << std::endl;
     std::cout << T << " " << nH << std::endl;
     std::cout << h0 << " " << he0 << std::endl;
     cmac_error("SHTAP");
@@ -1032,6 +1104,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
 
 
 }
+
 
 /**
  * @brief find_H0() for a system without helium.
@@ -1285,41 +1358,70 @@ std::pair<double, double> IonizationStateCalculator::compute_time_averaged_hydro
   double y[3] = {x_init, 0.0, 0.0};
   double t = 0.0;
 
+  // Thread-local workspace mirroring SafeGslOde::DriverWorkspace:
+  // GSL retains a pointer to sys, so both sys and driver live in thread_local storage
+  // and only sys.params is updated per cell (eliminating per-cell malloc/free).
+  struct TimeAvgHWorkspace {
+    gsl_odeiv2_system sys{hydrogen_time_avg_ode_system, nullptr, 3, nullptr};
+    gsl_odeiv2_driver *driver = nullptr;
+    ~TimeAvgHWorkspace() {
+      if (driver != nullptr) {
+        ::gsl_odeiv2_driver_free(driver);
+      }
+    }
+  };
+  static thread_local TimeAvgHWorkspace workspace;
 
-  gsl_odeiv2_system sys = {hydrogen_time_avg_ode_system, nullptr, 3, coefficients};
-
-  const double rate_est = jH + (alphaH + gammaH) * nH;
-  const double h_init = (rate_est > 0.0)
-      ? std::min(ts * 1e-4, 0.05 / rate_est)
-      : ts * 1e-4;
-
-  gsl_odeiv2_driver *driver = SafeGslOde::raw_driver_alloc_y_new(
-      &sys, gsl_odeiv2_step_rkf45, std::max(h_init, 1e-15 * ts), 1e-8, 1e-8);
-
-  gsl_odeiv2_driver_set_nmax(driver, 10000);
-
-  int status = SafeGslOde::raw_driver_apply(driver, &t, ts, y);
-  
-  if (status != GSL_SUCCESS) {
-      cmac_warning("Error in solver! xn = %g",y[0]);
-     // xn = 1e-14;
+  workspace.sys.params = coefficients;
+  if (workspace.driver == nullptr) {
+    workspace.driver = SafeGslOde::raw_driver_alloc_y_new(
+        &workspace.sys, gsl_odeiv2_step_rkf45, ts, 1e-8, 1e-8);
   }
 
-  double x_avg = y[1];
-  x_avg = std::max(x_avg, 1e-14);
-  x_avg = std::min(x_avg, 1.0);
+  ::gsl_odeiv2_driver_reset_hstart(workspace.driver, ts);
+  ::gsl_odeiv2_driver_set_nmax(workspace.driver, 10000);
 
-  double x2_avg = y[2];
-  x2_avg = std::max(x2_avg, 0.0);
-  x2_avg = std::min(x2_avg, 1.0);
+  const int status =
+      SafeGslOde::raw_driver_apply(workspace.driver, &t, ts, y);
+
+  workspace.sys.params = nullptr;
+
+  const bool valid =
+      (status == GSL_SUCCESS) && std::isfinite(t) &&
+      std::isfinite(y[0]) && std::isfinite(y[1]) && std::isfinite(y[2]);
+
+  if (!valid) {
+    static std::atomic<unsigned int> avg_warn_count(0);
+    const unsigned int count = avg_warn_count.fetch_add(1);
+    if (count < 20) {
+      cmac_warning(
+          "Time-averaged H ODE fallback: xn = %g (t_reached/ts = %g, status = %d)",
+          y[0], t / ts, status);
+      if (count == 19) {
+        cmac_warning(
+            "Further time-averaged H ODE fallback warnings will be suppressed.");
+      }
+    }
+    if (t > 0.0 && t < ts && std::isfinite(y[0])) {
+      const double rem = (ts - t) / ts;
+      const double xn_end = std::min(1.0, std::max(y[0], 1e-14));
+      const double xion_end = 1.0 - xn_end;
+      y[1] += xn_end * rem;
+      y[2] += xion_end * xion_end * rem;
+    } else {
+      y[1] = x_init;
+      y[2] = x_ion_init * x_ion_init;
+    }
+  }
+
+  double x_avg = std::min(1.0, std::max(y[1], 1e-14));
+  double x2_avg = std::min(1.0, std::max(y[2], 0.0));
 
   if (x_avg != x_avg) {
     cmac_warning("Nan avg H0 in solver. Setting 0.999");
     x_avg = 0.999;
     x2_avg = 1.e-6;
   }
-
-  SafeGslOde::raw_driver_free(driver);
 
   return {x_avg, x2_avg};
 }
@@ -1337,13 +1439,14 @@ int hydrogen_helium_ode_system(double t, const double y[], double f[], void *par
     double alphaHe2 = coefficients[2];
     double jH = coefficients[3];
     double jHe = coefficients[4];
-    double nH = coefficients[5];
-    double AHe = coefficients[6];
-    double gammaH = coefficients[7];
-    double gammaHe1 = coefficients[8];
-    double gammaHe2 = coefficients[9];
-    double sqrtT = coefficients[10];
-    double alpha_e_2sP = coefficients[11];
+    double jHe2 = coefficients[5];
+    double nH = coefficients[6];
+    double AHe = coefficients[7];
+    double gammaH = coefficients[8];
+    double gammaHe1 = coefficients[9];
+    double gammaHe2 = coefficients[10];
+    double sqrtT = coefficients[11];
+    double alpha_e_2sP = coefficients[12];
 
 
     // Neutral fraction
@@ -1362,7 +1465,7 @@ int hydrogen_helium_ode_system(double t, const double y[], double f[], void *par
     // ODE for the neutral fraction x
     f[0] = -gammaH*ne*xh - jH*xh + alphaH*(1-xh)*ne - ne*pHots*hep*alpha_e_2sP*AHe;
     f[1] = -gammaHe1*ne*he0 - jHe*he0 + alphaHe*ne*hep;
-    f[2] = gammaHe1*ne*he0 + jHe*he0 + alphaHe2*ne*hepp - alphaHe*ne*hep - gammaHe2*ne*hep;
+    f[2] = gammaHe1*ne*he0 + jHe*he0 + alphaHe2*ne*hepp - alphaHe*ne*hep - gammaHe2*ne*hep - jHe2*hep;
 
     for (int i = 0; i < 3; ++i) {
     // Preventing negative growth for negative values
@@ -1381,7 +1484,7 @@ int hydrogen_helium_ode_system(double t, const double y[], double f[], void *par
 
 void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
     const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-    const double jHe, const double nH, const double AHe, const double T,
+    const double jHe, const double jHe2, const double nH, const double AHe, const double T,
     double &h0, double &he0, double &hep, const double gammaH, const double gammaHe1,
     const double gammaHe2, double ts) {
 
@@ -1404,7 +1507,7 @@ void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
   double sqrtT = std::sqrt(T);
 
 
-  double coefficients[12] = {alphaH, alphaHe, alphaHe2, jH, jHe, nH, AHe, gammaH, gammaHe1, gammaHe2, 
+  double coefficients[13] = {alphaH, alphaHe, alphaHe2, jH, jHe, jHe2, nH, AHe, gammaH, gammaHe1, gammaHe2, 
               sqrtT,alpha_e_2sP};
 
   double y[3] = {h0,he0,hep};
@@ -1467,14 +1570,15 @@ int hydrogen_helium_avg_ode_system(double t, const double y[], double f[], void 
     double alphaHe2 = coefficients[2];
     double jH = coefficients[3];
     double jHe = coefficients[4];
-    double nH = coefficients[5];
-    double AHe = coefficients[6];
-    double gammaH = coefficients[7];
-    double gammaHe1 = coefficients[8];
-    double gammaHe2 = coefficients[9];
-    double sqrtT = coefficients[10];
-    double alpha_e_2sP = coefficients[11];
-    double inv_ts = coefficients[12];
+    double jHe2 = coefficients[5];
+    double nH = coefficients[6];
+    double AHe = coefficients[7];
+    double gammaH = coefficients[8];
+    double gammaHe1 = coefficients[9];
+    double gammaHe2 = coefficients[10];
+    double sqrtT = coefficients[11];
+    double alpha_e_2sP = coefficients[12];
+    double inv_ts = coefficients[13];
 
 
     // safeguard here as SafeGslOde::finish_element() is not used within time averaging solvers
@@ -1505,7 +1609,7 @@ int hydrogen_helium_avg_ode_system(double t, const double y[], double f[], void 
     // ODE for the neutral fraction x
     f[0] = -gammaH*ne*xh - jH*xh + alphaH*(1-xh)*ne - ne*pHots*hep*alpha_e_2sP*AHe;
     f[1] = -gammaHe1*ne*he0 - jHe*he0 + alphaHe*ne*hep;
-    f[2] = gammaHe1*ne*he0 + jHe*he0 + alphaHe2*ne*hepp - alphaHe*ne*hep - gammaHe2*ne*hep;
+    f[2] = gammaHe1*ne*he0 + jHe*he0 + alphaHe2*ne*hepp - alphaHe*ne*hep - gammaHe2*ne*hep - jHe2*hep;
 
     for (int i = 0; i < 3; ++i) {
     // Preventing negative growth for negative values
@@ -1535,7 +1639,7 @@ int hydrogen_helium_avg_ode_system(double t, const double y[], double f[], void 
 
 void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
     const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-    const double jHe, const double nH, const double AHe, const double T,
+    const double jHe, const double jHe2, const double nH, const double AHe, const double T,
     double &h0, double &he0, double &hep, double &h02, double &he02, double &hep2,
     const double gammaH, const double gammaHe1,
     const double gammaHe2, double ts) {
@@ -1578,7 +1682,7 @@ void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
 
   const double f0_init = -gammaH*ne_init*xh_init - jH*xh_init + alphaH*(1-xh_init)*ne_init - ne_init*PHots_init*hep_init*alpha_e_2sP*AHe;
   const double f1_init = -gammaHe1*ne_init*he0_init - jHe*he0_init + alphaHe*ne_init*hep_init;
-  const double f2_init = gammaHe1*ne_init*he0_init + jHe*he0_init + alphaHe2*ne_init*hepp_init - alphaHe*ne_init*hep_init - gammaHe2*ne_init*hep_init;  
+  const double f2_init = gammaHe1*ne_init*he0_init + jHe*he0_init + alphaHe2*ne_init*hepp_init - alphaHe*ne_init*hep_init - gammaHe2*ne_init*hep_init - jHe2 * hep_init;  
 
 
   if (f0_init == 0.0 && f1_init == 0.0 && f2_init == 0.0) {
@@ -1592,7 +1696,7 @@ void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
   }
 
 
-  double coefficients[13] = {alphaH, alphaHe, alphaHe2, jH, jHe, nH, AHe, gammaH, gammaHe1, gammaHe2, 
+  double coefficients[14] = {alphaH, alphaHe, alphaHe2, jH, jHe, jHe2, nH, AHe, gammaH, gammaHe1, gammaHe2, 
               sqrtT,alpha_e_2sP, 1./ts};
 
   double y[9] = {xh_init, he0_init, hep_init, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -1603,7 +1707,7 @@ void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
 
   // set limits on ODE solver
 
-  const double rate_est = std::max(jH + (alphaH + gammaH) * nH, jHe + (alphaHe + alphaHe2 + gammaHe1 + gammaHe2) * nH);
+  const double rate_est = std::max(jH + (alphaH + gammaH) * nH, jHe + jHe2 + (alphaHe + alphaHe2 + gammaHe1 + gammaHe2) * nH);
   const double h_init = (rate_est > 0.0)
       ? std::min(ts * 1e-4, 0.05 / rate_est)
       : ts * 1e-4;
@@ -1665,7 +1769,7 @@ void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
 struct ODEParams {
     // At most four explicitly evolved metal stages. Avoid allocating nested
     // vectors for each element in every cell on every hydro step.
-    double coefficients[4][5];
+    double coefficients[8][5];
     size_t levels;
     double ne;
     ODEParams(size_t number_of_levels, double electron_density)
@@ -1737,54 +1841,73 @@ void IonizationStateCalculator::compute_time_dependent_metals(
 #ifdef HAS_CARBON
   const double jCp1 = j_metals[0];
   const double jCp2 = j_metals[1];
+  const double jCp3 = j_metals[2];
 #endif
 
 #ifdef HAS_NITROGEN
-  const double jNn = j_metals[2];
-  const double jNp1 = j_metals[3];
-  const double jNp2 = j_metals[4];
+  const double jNn = j_metals[3];
+  const double jNp1 = j_metals[4];
+  const double jNp2 = j_metals[5];
+  const double jNp3 = j_metals[6];
+  const double jNp4 = j_metals[7];
 #endif
 
 #ifdef HAS_OXYGEN
-  const double jOn = j_metals[5];
-  const double jOp1 = j_metals[6];
+  const double jOn = j_metals[8];
+  const double jOp1 = j_metals[9];
+  const double jOp2 = j_metals[10];
+  const double jOp3 = j_metals[11];
+  const double jOp4 = j_metals[12];
+  const double jOp5 = j_metals[13];
 #endif
 
 #ifdef HAS_NEON
-  const double jNen = j_metals[7];
-  const double jNep1 = j_metals[8];
+  const double jNen = j_metals[14];
+  const double jNep1 = j_metals[15];
+  const double jNep2 = j_metals[16];
+  const double jNep3 = j_metals[17];
+  const double jNep4 = j_metals[18];
+  const double jNep5 = j_metals[19];
+  const double jNep6 = j_metals[20];
+  const double jNep7 = j_metals[21];
 #endif
 
 #ifdef HAS_SULPHUR
-  const double jSp1 = j_metals[9];
-  const double jSp2 = j_metals[10];
-  const double jSp3 = j_metals[11];
+  const double jSp1 = j_metals[22];
+  const double jSp2 = j_metals[23];
+  const double jSp3 = j_metals[24];
+  const double jSp4 = j_metals[25];
+  const double jSp5 = j_metals[26];
 #endif
 
 
 //CARBON
 #ifdef HAS_CARBON
 {
-      const size_t levels_carbon = 3;
+      const size_t levels_carbon = 4;
       SafeGslOde::set_element(1);
 
       double y[levels_carbon-1] = {ionization_variables.get_ionic_fraction(ION_C_p1), 
-                              ionization_variables.get_ionic_fraction(ION_C_p2)};
+                              ionization_variables.get_ionic_fraction(ION_C_p2),
+                              ionization_variables.get_ionic_fraction(ION_C_p3)};
 
       ODEParams params(levels_carbon-1, ne);
 
     //set collisional rates 
       params.coefficients[0][0] = collisional_rates.get_collisional_rate(ION_C_p1, T);
       params.coefficients[1][0] = collisional_rates.get_collisional_rate(ION_C_p2, T);
+      params.coefficients[2][0] = collisional_rates.get_collisional_rate(ION_C_p3, T);
 
     //set photoionization rates
       params.coefficients[0][1] = jCp1;
       params.coefficients[1][1] = jCp2;
+      params.coefficients[2][1] = jCp3;
 
     //set recombination rates, note rate is rate of tranition which MAKES named ion, i.e. ION_H_n rate is times by H+
 
       params.coefficients[0][2] = recombination_rates.get_recombination_rate(ION_C_p1, T);
       params.coefficients[1][2] = recombination_rates.get_recombination_rate(ION_C_p2, T);
+      params.coefficients[2][2] = recombination_rates.get_recombination_rate(ION_C_p3, T);
 
     // set charge transfer rates, multiply them by appropriate densities here, use as pure rate in solver
 
@@ -1813,17 +1936,20 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       finish_element(y, levels_carbon-1);
       ionization_variables.set_ionic_fraction(ION_C_p1, y[0]);
       ionization_variables.set_ionic_fraction(ION_C_p2, y[1]);
+      ionization_variables.set_ionic_fraction(ION_C_p3, y[2]);
 }    
 #endif
 
 #ifdef HAS_NITROGEN
 {
-      const size_t levels_nitrogen = 4;
+      const size_t levels_nitrogen = 6;
       SafeGslOde::set_element(2);
 
       double y[levels_nitrogen-1] = {ionization_variables.get_ionic_fraction(ION_N_n), 
                               ionization_variables.get_ionic_fraction(ION_N_p1),
-                              ionization_variables.get_ionic_fraction(ION_N_p2)};
+                              ionization_variables.get_ionic_fraction(ION_N_p2),
+                              ionization_variables.get_ionic_fraction(ION_N_p3),
+                              ionization_variables.get_ionic_fraction(ION_N_p4)};
 
       ODEParams params(levels_nitrogen-1, ne);
 
@@ -1831,17 +1957,23 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[0][0] = collisional_rates.get_collisional_rate(ION_N_n, T);
       params.coefficients[1][0] = collisional_rates.get_collisional_rate(ION_N_p1, T);
       params.coefficients[2][0] = collisional_rates.get_collisional_rate(ION_N_p2, T);
+      params.coefficients[3][0] = collisional_rates.get_collisional_rate(ION_N_p3, T);
+      params.coefficients[4][0] = collisional_rates.get_collisional_rate(ION_N_p4, T);
 
     //set photoionization rates
       params.coefficients[0][1] = jNn;
       params.coefficients[1][1] = jNp1;
       params.coefficients[2][1] = jNp2;
+      params.coefficients[3][1] = jNp3;
+      params.coefficients[4][1] = jNp4;
 
     //set recombination rates, note rate is rate of tranition which MAKES named ion, i.e. ION_H_n rate is times by H+
 
       params.coefficients[0][2] = recombination_rates.get_recombination_rate(ION_N_n, T);
       params.coefficients[1][2] = recombination_rates.get_recombination_rate(ION_N_p1, T);
       params.coefficients[2][2] = recombination_rates.get_recombination_rate(ION_N_p2, T);
+      params.coefficients[3][2] = recombination_rates.get_recombination_rate(ION_N_p3, T);
+      params.coefficients[4][2] = recombination_rates.get_recombination_rate(ION_N_p4, T);
 
     // set charge transfer rates, multiply them by appropriate densities here, use as pure rate in solver
 
@@ -1874,18 +2006,22 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       ionization_variables.set_ionic_fraction(ION_N_n, y[0]);
       ionization_variables.set_ionic_fraction(ION_N_p1, y[1]);
       ionization_variables.set_ionic_fraction(ION_N_p2, y[2]);
+      ionization_variables.set_ionic_fraction(ION_N_p3, y[3]);
+      ionization_variables.set_ionic_fraction(ION_N_p4, y[4]);
 }
 #endif
 
 #ifdef HAS_OXYGEN
 {
-      const size_t levels_oxygen = 5;
+      const size_t levels_oxygen = 7;
       SafeGslOde::set_element(3);
 
       double y[levels_oxygen-1] = {ionization_variables.get_ionic_fraction(ION_O_n), 
                               ionization_variables.get_ionic_fraction(ION_O_p1),
                               ionization_variables.get_ionic_fraction(ION_O_p2),
-                              ionization_variables.get_ionic_fraction(ION_O_p3)};
+                              ionization_variables.get_ionic_fraction(ION_O_p3), 
+                              ionization_variables.get_ionic_fraction(ION_O_p4),
+                              ionization_variables.get_ionic_fraction(ION_O_p5)};
 
       ODEParams params(levels_oxygen-1, ne);
 
@@ -1894,10 +2030,16 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[1][0] = collisional_rates.get_collisional_rate(ION_O_p1, T);
       params.coefficients[2][0] = collisional_rates.get_collisional_rate(ION_O_p2, T);
       params.coefficients[3][0] = collisional_rates.get_collisional_rate(ION_O_p3, T);
+      params.coefficients[4][0] = collisional_rates.get_collisional_rate(ION_O_p4, T);
+      params.coefficients[5][0] = collisional_rates.get_collisional_rate(ION_O_p5, T);
 
     //set photoionization rates
       params.coefficients[0][1] = jOn;
       params.coefficients[1][1] = jOp1;
+      params.coefficients[2][1] = jOp2;
+      params.coefficients[3][1] = jOp3;
+      params.coefficients[4][1] = jOp4;
+      params.coefficients[5][1] = jOp5;
 
     //set recombination rates, note rate is rate of tranition which MAKES named ion, i.e. ION_H_n rate is times by H+
 
@@ -1905,7 +2047,8 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[1][2] = recombination_rates.get_recombination_rate(ION_O_p1, T);
       params.coefficients[2][2] = recombination_rates.get_recombination_rate(ION_O_p2, T);
       params.coefficients[3][2] = recombination_rates.get_recombination_rate(ION_O_p3, T);
-
+      params.coefficients[4][2] = recombination_rates.get_recombination_rate(ION_O_p4, T);
+      params.coefficients[5][2] = recombination_rates.get_recombination_rate(ION_O_p5, T);
     // set charge transfer rates, multiply them by appropriate densities here, use as pure rate in solver
 
     //index [3] total ionization rates, index [4] total recomb rates
@@ -1941,18 +2084,24 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       ionization_variables.set_ionic_fraction(ION_O_p1, y[1]);
       ionization_variables.set_ionic_fraction(ION_O_p2, y[2]);
       ionization_variables.set_ionic_fraction(ION_O_p3, y[3]);
+      ionization_variables.set_ionic_fraction(ION_O_p4, y[4]);
+      ionization_variables.set_ionic_fraction(ION_O_p5, y[5]);
 }
 #endif
 
 #ifdef HAS_NEON
 {
-      const size_t levels_neon = 5;
+      const size_t levels_neon = 9;
       SafeGslOde::set_element(4);
 
       double y[levels_neon-1] = {ionization_variables.get_ionic_fraction(ION_Ne_n), 
                               ionization_variables.get_ionic_fraction(ION_Ne_p1),
                               ionization_variables.get_ionic_fraction(ION_Ne_p2),
-                              ionization_variables.get_ionic_fraction(ION_Ne_p3)};
+                              ionization_variables.get_ionic_fraction(ION_Ne_p3),
+                              ionization_variables.get_ionic_fraction(ION_Ne_p4),
+                              ionization_variables.get_ionic_fraction(ION_Ne_p5),
+                              ionization_variables.get_ionic_fraction(ION_Ne_p6),
+                              ionization_variables.get_ionic_fraction(ION_Ne_p7)};
 
       ODEParams params(levels_neon-1, ne);
 
@@ -1961,10 +2110,20 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[1][0] = collisional_rates.get_collisional_rate(ION_Ne_p1, T);
       params.coefficients[2][0] = collisional_rates.get_collisional_rate(ION_Ne_p2, T);
       params.coefficients[3][0] = collisional_rates.get_collisional_rate(ION_Ne_p3, T);
+      params.coefficients[4][0] = collisional_rates.get_collisional_rate(ION_Ne_p4, T);
+      params.coefficients[5][0] = collisional_rates.get_collisional_rate(ION_Ne_p5, T);
+      params.coefficients[6][0] = collisional_rates.get_collisional_rate(ION_Ne_p6, T);
+      params.coefficients[7][0] = collisional_rates.get_collisional_rate(ION_Ne_p7, T);
 
     //set photoionization rates
       params.coefficients[0][1] = jNen;
       params.coefficients[1][1] = jNep1;
+      params.coefficients[2][1] = jNep2;
+      params.coefficients[3][1] = jNep3;
+      params.coefficients[4][1] = jNep4;
+      params.coefficients[5][1] = jNep5;
+      params.coefficients[6][1] = jNep6;
+      params.coefficients[7][1] = jNep7;
 
     //set recombination rates, note rate is rate of tranition which MAKES named ion, i.e. ION_H_n rate is times by H+
 
@@ -1972,6 +2131,10 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[1][2] = recombination_rates.get_recombination_rate(ION_Ne_p1, T);
       params.coefficients[2][2] = recombination_rates.get_recombination_rate(ION_Ne_p2, T);
       params.coefficients[3][2] = recombination_rates.get_recombination_rate(ION_Ne_p3, T);
+      params.coefficients[4][2] = recombination_rates.get_recombination_rate(ION_Ne_p4, T);
+      params.coefficients[5][2] = recombination_rates.get_recombination_rate(ION_Ne_p5, T);
+      params.coefficients[6][2] = recombination_rates.get_recombination_rate(ION_Ne_p6, T);
+      params.coefficients[7][2] = recombination_rates.get_recombination_rate(ION_Ne_p7, T);
 
     // set charge transfer rates, multiply them by appropriate densities here, use as pure rate in solver
 
@@ -2003,17 +2166,22 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       ionization_variables.set_ionic_fraction(ION_Ne_p1, y[1]);
       ionization_variables.set_ionic_fraction(ION_Ne_p2, y[2]);
       ionization_variables.set_ionic_fraction(ION_Ne_p3, y[3]);
+      ionization_variables.set_ionic_fraction(ION_Ne_p4, y[4]);
+      ionization_variables.set_ionic_fraction(ION_Ne_p5, y[5]);
+      ionization_variables.set_ionic_fraction(ION_Ne_p6, y[6]);
+      ionization_variables.set_ionic_fraction(ION_Ne_p7, y[7]);
 }
 #endif
-
 #ifdef HAS_SULPHUR
 {
-      const size_t levels_sulphur = 4;
+      const size_t levels_sulphur = 6;
       SafeGslOde::set_element(5);
 
       double y[levels_sulphur-1] = {ionization_variables.get_ionic_fraction(ION_S_p1), 
                               ionization_variables.get_ionic_fraction(ION_S_p2),
-                              ionization_variables.get_ionic_fraction(ION_S_p3)};
+                              ionization_variables.get_ionic_fraction(ION_S_p3),
+                              ionization_variables.get_ionic_fraction(ION_S_p4),
+                              ionization_variables.get_ionic_fraction(ION_S_p5)};
 
       ODEParams params(levels_sulphur-1, ne);
 
@@ -2021,17 +2189,23 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       params.coefficients[0][0] = collisional_rates.get_collisional_rate(ION_S_p1, T);
       params.coefficients[1][0] = collisional_rates.get_collisional_rate(ION_S_p2, T);
       params.coefficients[2][0] = collisional_rates.get_collisional_rate(ION_S_p3, T);
+      params.coefficients[3][0] = collisional_rates.get_collisional_rate(ION_S_p4, T);
+      params.coefficients[4][0] = collisional_rates.get_collisional_rate(ION_S_p5, T);
 
     //set photoionization rates
       params.coefficients[0][1] = jSp1;
       params.coefficients[1][1] = jSp2;
       params.coefficients[2][1] = jSp3;
+      params.coefficients[3][1] = jSp4;
+      params.coefficients[4][1] = jSp5;
 
     //set recombination rates, note rate is rate of tranition which MAKES named ion, i.e. ION_H_n rate is times by H+
 
       params.coefficients[0][2] = recombination_rates.get_recombination_rate(ION_S_p1, T);
       params.coefficients[1][2] = recombination_rates.get_recombination_rate(ION_S_p2, T);
       params.coefficients[2][2] = recombination_rates.get_recombination_rate(ION_S_p3, T);
+      params.coefficients[3][2] = recombination_rates.get_recombination_rate(ION_S_p4, T);
+      params.coefficients[4][2] = recombination_rates.get_recombination_rate(ION_S_p5, T);
 
     // set charge transfer rates, multiply them by appropriate densities here, use as pure rate in solver
 
@@ -2066,6 +2240,8 @@ void IonizationStateCalculator::compute_time_dependent_metals(
       ionization_variables.set_ionic_fraction(ION_S_p1, y[0]);
       ionization_variables.set_ionic_fraction(ION_S_p2, y[1]);
       ionization_variables.set_ionic_fraction(ION_S_p3, y[2]);
+      ionization_variables.set_ionic_fraction(ION_S_p4, y[3]);
+      ionization_variables.set_ionic_fraction(ION_S_p5, y[4]);
 
 }
 #endif

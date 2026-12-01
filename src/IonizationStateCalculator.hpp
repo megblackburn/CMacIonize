@@ -103,18 +103,18 @@ public:
 
   static void compute_ionization_states_hydrogen_helium(
       const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-      const double jHe, const double nH, const double AHe, const double T,
+      const double jHe, const double jHe2, const double nH, const double AHe, const double T,
       double &h0, double &he0, double &hep, double gammaH, double gammaHe1, double gammaHe2);
 
   static void compute_time_dependent_hydrogen_helium(
       const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-      const double jHe, const double nH, const double AHe, const double T,
+      const double jHe, const double jHe2, const double nH, const double AHe, const double T,
       double &h0, double &he0, double &hep, double gammaH, double gammaHe1, double gammaHe2, double ts);
 
   
   static void compute_time_dependent_averaged_hydrogen_helium(
       const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
-      const double jHe, const double nH, const double AHe, const double T,
+      const double jHe, const double jHe2, const double nH, const double AHe, const double T,
       double &h0, double &he0, double &hep, double &h02, double &he02, double &hep2, double gammaH, double gammaHe1, double gammaHe2, double ts);
 
   static double compute_ionization_state_hydrogen(const double alphaH,

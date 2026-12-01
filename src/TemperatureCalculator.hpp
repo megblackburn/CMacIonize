@@ -131,7 +131,7 @@ public:
   static void compute_cooling_and_heating_balance(
       double &h0, double &he0, double &gain, double &loss, double T,
       IonizationVariables &ionization_variables,
-      const CoordinateVector<> cell_midpoint, const double jH, const double jHe,
+      const CoordinateVector<> cell_midpoint, const double jH, const double jHe, const double jHe2,
       const double* j, const bool use_old_cooling,
       const Abundances &abundances,
       const double h[NUMBER_OF_HEATINGTERMS], double pahfac, double crfac,

@@ -464,6 +464,9 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_He_n > >(
           _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_He_p1 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
 #endif
 
 #ifdef HAS_CARBON
@@ -472,6 +475,9 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
           _density_grid->begin(), _density_grid->end(), 0);
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_C_p2 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_C_p3 > >(
           _density_grid->begin(), _density_grid->end(), 0);
 #endif
 
@@ -485,6 +491,12 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_N_p2 > >(
           _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_N_p3 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_N_p4 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
 #endif
 
 #ifdef HAS_OXYGEN
@@ -494,6 +506,18 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_O_p1 > >(
           _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_O_p2 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_O_p3 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_O_p4 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_O_p5 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
 #endif
 
 #ifdef HAS_NEON
@@ -502,6 +526,24 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
           _density_grid->begin(), _density_grid->end(), 0);
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_Ne_p1 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p2 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p3 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p4 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p5 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p6 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_Ne_p7 > >(
           _density_grid->begin(), _density_grid->end(), 0);
 #endif
 
@@ -514,6 +556,12 @@ void IonizationSimulation::run(DensityGridWriter *density_grid_writer) {
           _density_grid->begin(), _density_grid->end(), 0);
       _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
                                  MeanIntensityPropertyAccessor< ION_S_p3 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_S_p4 > >(
+          _density_grid->begin(), _density_grid->end(), 0);
+      _mpi_communicator->reduce< MPI_SUM_OF_ALL_PROCESSES, double,
+                                 MeanIntensityPropertyAccessor< ION_S_p5 > >(
           _density_grid->begin(), _density_grid->end(), 0);
 #endif
 

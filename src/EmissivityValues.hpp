@@ -48,6 +48,7 @@ enum EmissionLine {
   EMISSIONLINE_OIII_4363,
   EMISSIONLINE_OIII_52mu,
   EMISSIONLINE_OIII_88mu,
+  EMISSIONLINE_OIV_26mu,
   EMISSIONLINE_NII_5755,
   EMISSIONLINE_NII_6548,
   EMISSIONLINE_NII_6584,
@@ -69,6 +70,11 @@ enum EmissionLine {
   EMISSIONLINE_NeII_12mu,
   EMISSIONLINE_NIII_57mu,
   EMISSIONLINE_NeIII_15mu,
+  EMISSIONLINE_NeIV_2424,
+  EMISSIONLINE_NeV_3346,
+  EMISSIONLINE_NeV_3426,
+  EMISSIONLINE_NeV_14mu,
+  EMISSIONLINE_NeV_24mu,
   EMISSIONLINE_NII_122mu,
   EMISSIONLINE_CII_158mu,
   EMISSIONLINE_CII_2325,
@@ -153,6 +159,8 @@ public:
       return "OIII_4363";
     case EMISSIONLINE_OIII_52mu:
       return "OIII_52mu";
+    case EMISSIONLINE_OIV_26mu:
+      return "OIV_26mu";
     case EMISSIONLINE_OIII_88mu:
       return "OIII_88mu";
     case EMISSIONLINE_NII_5755:
@@ -197,6 +205,16 @@ public:
       return "NIII_57mu";
     case EMISSIONLINE_NeIII_15mu:
       return "NeIII_15mu";
+    case EMISSIONLINE_NeIV_2424:
+      return "NeIV_2424";
+    case EMISSIONLINE_NeV_3346:
+      return "NeV_3346";
+    case EMISSIONLINE_NeV_3426:
+      return "NeV_3426";
+    case EMISSIONLINE_NeV_14mu:
+      return "NeV_14mu";
+    case EMISSIONLINE_NeV_24mu:
+      return "NeV_24mu";
     case EMISSIONLINE_NII_122mu:
       return "NII_122mu";
     case EMISSIONLINE_CII_158mu:

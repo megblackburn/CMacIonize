@@ -554,46 +554,41 @@ protected:
    * @param photon Photon packet that travels through the cell.
    * @return Corresponding optical depth.
    */
-  inline double get_optical_depth(const int_fast32_t active_cell,
+    inline double get_optical_depth(const int_fast32_t active_cell,
                                   const double distance,
                                   const PhotonPacket &photon) const {
 
-
-
     double dust_opacity = photon.get_dust_opacity();
- 
-
-    double dust_contr = distance
-              * dust_opacity * _ionization_variables[active_cell].get_dust_density();
-
-
-
-
-
+    double dust_contr =
+        distance * dust_opacity * _ionization_variables[active_cell].get_dust_density();
 
 #ifdef HAS_HELIUM
 #ifdef VARIABLE_ABUNDANCES
+    const double AHe =
+        _ionization_variables[active_cell].get_abundances().get_abundance(ELEMENT_He);
     return distance * _ionization_variables[active_cell].get_number_density() *
            (photon.get_photoionization_cross_section(ION_H_n) *
                 _ionization_variables[active_cell].get_ionic_fraction(ION_H_n) +
-            _ionization_variables[active_cell].get_abundances().get_abundance(
-                ELEMENT_He) *
-                photon.get_photoionization_cross_section(ION_He_n) *
-                _ionization_variables[active_cell].get_ionic_fraction(
-                    ION_He_n)) + dust_contr;
+            AHe * (photon.get_photoionization_cross_section(ION_He_n) *
+                       _ionization_variables[active_cell].get_ionic_fraction(ION_He_n) +
+                   photon.get_photoionization_cross_section(ION_He_p1) *
+                       _ionization_variables[active_cell].get_ionic_fraction(ION_He_p1))) +
+           dust_contr;
 #else
     return distance * _ionization_variables[active_cell].get_number_density() *
            (photon.get_photoionization_cross_section(ION_H_n) *
                 _ionization_variables[active_cell].get_ionic_fraction(ION_H_n) +
             photon.get_photoionization_cross_section(ION_He_n) *
-                _ionization_variables[active_cell].get_ionic_fraction(
-                    ION_He_n)) + dust_contr;
+                _ionization_variables[active_cell].get_ionic_fraction(ION_He_n) +
+            photon.get_photoionization_cross_section(ION_He_p1) *
+                _ionization_variables[active_cell].get_ionic_fraction(ION_He_p1)) +
+           dust_contr;
 #endif
 #else
-
     return distance * _ionization_variables[active_cell].get_number_density() *
            photon.get_photoionization_cross_section(ION_H_n) *
-           _ionization_variables[active_cell].get_ionic_fraction(ION_H_n) + dust_contr;
+           _ionization_variables[active_cell].get_ionic_fraction(ION_H_n) +
+           dust_contr;
 #endif
   }
 
@@ -617,12 +612,27 @@ protected:
                  active_cell, distance, photon.get_weight(),
                  photon.get_energy());
     }
-    subgrid_cell_lock_lock(active_cell);
+
+    if (distance == 0. || photon.get_weight() == 0.) {
+      photon.add_distance_travelled(distance);
+      return;
+    }
+    
+
+    const double E_phot    = photon.get_energy();
+    const double E_ion_H   = 3.288e15;   // 13.60 eV in Hz
+    const double E_ion_He1 = 5.948e15;   // 24.59 eV in Hz
+#ifdef HAS_HELIUM
+    const double E_ion_He2 = 1.3159e16;  // 54.42 eV in Hz
+#endif
+    const double E_11eV    = 2.6598e15;  // 11.00 eV in Hz (Ricotti et al. 2002, Eq. A4)
+    const double E_28eV    = 6.7704e15;  // 28.00 eV in Hz (Ricotti et al. 2002, Eq. A2)
+
     double dmean_intensity[NUMBER_OF_IONNAMES];
+    const double dist_weight = distance * photon.get_weight();
     for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
-      dmean_intensity[ion] = distance *
-                             photon.get_photoionization_cross_section(ion) *
-                             photon.get_weight();
+      dmean_intensity[ion] =
+          dist_weight * photon.get_photoionization_cross_section(ion);
       if (!std::isfinite(dmean_intensity[ion]) ||
           dmean_intensity[ion] < 0.) {
         cmac_error("Invalid photon estimator increment for ion %"
@@ -632,16 +642,140 @@ protected:
                    photon.get_photoionization_cross_section(ion),
                    photon.get_weight());
       }
+    }
+
+    const double dmean_H_primary = dmean_intensity[ION_H_n];
+    const double E0_H = std::max(0., E_phot - E_ion_H);
+    double dheating_H = dmean_H_primary * E0_H;
+
+#ifdef HAS_HELIUM
+    const double dmean_He1_primary = dmean_intensity[ION_He_n];
+    const double dmean_He2_primary = dmean_intensity[ION_He_p1];
+    const double E0_He1 = std::max(0., E_phot - E_ion_He1);
+    const double E0_He2 = std::max(0., E_phot - E_ion_He2);
+    double dheating_He =
+        dmean_He1_primary * E0_He1 + dmean_He2_primary * E0_He2;
+#endif
+
+    subgrid_cell_lock_lock(active_cell);
+
+    // Fast path: only evaluate Ricotti et al. (2002) secondary yields when E0_H >= 11 eV
+    // (E_phot >= 24.6 eV). Below 24.6 eV, secondary heating loss and ionizations are identically 0.
+    if (E0_H >= E_11eV) {
+      const double x_H0 = std::max(0., _ionization_variables[active_cell].get_ionic_fraction(ION_H_n));
+      const double x_Hp = std::max(0., 1. - x_H0);
+#ifdef HAS_HELIUM
+      const double x_He0 = std::max(0., _ionization_variables[active_cell].get_ionic_fraction(ION_He_n));
+      const double x_Hep = std::max(0., _ionization_variables[active_cell].get_ionic_fraction(ION_He_p1));
+      const double x_Hepp = std::max(0., 1. - x_He0 - x_Hep);
+#ifdef VARIABLE_ABUNDANCES
+      const double AHe = _ionization_variables[active_cell].get_abundances().get_abundance(ELEMENT_He);
+#else
+      const double AHe = photon.get_abundance_He();
+#endif
+      const double ne_over_nH = x_Hp + AHe * (x_Hep + 2. * x_Hepp);
+      const double xe = std::min(1.0, std::max(1.e-4, ne_over_nH / (1.0 + 2.0 * AHe)));
+#else
+      const double xe = std::min(1.0, std::max(1.e-4, x_Hp));
+#endif
+
+      if (xe < 0.9999) {
+        // Ricotti, Gnedin & Shull (2002, Appendix A, Eqs. A1-A6, Table 2)
+        const double xe_02   = std::pow(xe, 0.2);
+        const double xe_04   = xe_02 * xe_02;
+        const double y1_HI   = 0.3908 * std::pow(1. - std::pow(xe, 0.4092), 1.7592);
+        const double y1_HeI  = 0.0554 * std::pow(1. - std::pow(xe, 0.4614), 1.6660);
+        const double y1_heat = std::pow(1. - std::pow(xe, 0.2663), 1.3163);
+
+        const double one_m_xe038 = 1. - std::pow(xe, 0.38);
+        const double y2_HI   = 0.6941 * xe_02 * one_m_xe038 * one_m_xe038;
+        const double y2_HeI  = 0.0984 * xe_02 * one_m_xe038 * one_m_xe038;
+        const double one_m_xe034 = 1. - std::pow(xe, 0.34);
+        const double y2_heat = 3.9811 * xe_04 * one_m_xe034 * one_m_xe034;
+
+        auto compute_secondaries = [&](const double E0, double &E_h,
+                                       double &Phi_HI, double &Phi_HeI) {
+          if (E0 < E_11eV) {
+            E_h = E0;
+            Phi_HI = 0.;
+            Phi_HeI = 0.;
+            return;
+          }
+          const double f2_heat = std::pow(E_11eV / E0, 0.7);
+          E_h = E0 * (1.0 - y1_heat + y2_heat * f2_heat);
+
+          if (E0 >= E_28eV) {
+            const double f2_ion = std::pow(E_28eV / E0, 0.4);
+            Phi_HI  = std::max(0., (E0 / E_ion_H)   * (y1_HI  - y2_HI  * f2_ion));
+            Phi_HeI = std::max(0., (E0 / E_ion_He1) * (y1_HeI - y2_HeI * f2_ion));
+          } else {
+            Phi_HI = 0.;
+            Phi_HeI = 0.;
+          }
+        };
+
+        double Eh_H, Phi_HI_H, Phi_HeI_H;
+        compute_secondaries(E0_H, Eh_H, Phi_HI_H, Phi_HeI_H);
+        dheating_H = dmean_H_primary * Eh_H;
+        if (Phi_HI_H > 0.) {
+          dmean_intensity[ION_H_n] += dmean_H_primary * Phi_HI_H;
+        }
+
+#ifdef HAS_HELIUM
+        double Eh_He1, Phi_HI_He1, Phi_HeI_He1;
+        double Eh_He2, Phi_HI_He2, Phi_HeI_He2;
+        compute_secondaries(E0_He1, Eh_He1, Phi_HI_He1, Phi_HeI_He1);
+        compute_secondaries(E0_He2, Eh_He2, Phi_HI_He2, Phi_HeI_He2);
+
+        dheating_He =
+            dmean_He1_primary * Eh_He1 + dmean_He2_primary * Eh_He2;
+
+#ifdef VARIABLE_ABUNDANCES
+        if (Phi_HeI_H > 0. && x_He0 > 1.e-12 && AHe > 0.) {
+          dmean_intensity[ION_He_n] +=
+              (x_H0 / (AHe * x_He0)) * dmean_H_primary * Phi_HeI_H;
+        }
+        if (x_H0 > 1.e-12 && AHe > 0.) {
+          const double sec_H_from_He =
+              AHe * (x_He0 * dmean_He1_primary * Phi_HI_He1 +
+                     x_Hep * dmean_He2_primary * Phi_HI_He2);
+          dmean_intensity[ION_H_n] += sec_H_from_He / x_H0;
+        }
+        if (x_He0 > 1.e-12 && AHe > 0.) {
+          const double sec_He_from_He =
+              (x_He0 * dmean_He1_primary * Phi_HeI_He1 +
+               x_Hep * dmean_He2_primary * Phi_HeI_He2) / x_He0;
+          dmean_intensity[ION_He_n] += sec_He_from_He;
+        }
+#else
+        if (Phi_HeI_H > 0. && x_He0 > 1.e-12 && AHe > 0.) {
+          dmean_intensity[ION_He_n] +=
+              (x_H0 / x_He0) * dmean_H_primary * Phi_HeI_H;
+        }
+        if (x_H0 > 1.e-12 && AHe > 0.) {
+          const double sec_H_from_He =
+              x_He0 * dmean_He1_primary * Phi_HI_He1 +
+              x_Hep * dmean_He2_primary * Phi_HI_He2;
+          dmean_intensity[ION_H_n] += sec_H_from_He / x_H0;
+        }
+        if (x_He0 > 1.e-12 && AHe > 0.) {
+          const double sec_He_from_He =
+              (x_He0 * dmean_He1_primary * Phi_HeI_He1 +
+               x_Hep * dmean_He2_primary * Phi_HeI_He2) / x_He0;
+          dmean_intensity[ION_He_n] += sec_He_from_He;
+        }
+#endif
+#endif
+      }
+    }
+
+    for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
       _ionization_variables[active_cell].increase_mean_intensity(
           ion, dmean_intensity[ion]);
     }
-    _ionization_variables[active_cell].increase_heating(
-        HEATINGTERM_H,
-        dmean_intensity[ION_H_n] * (photon.get_energy() - 3.288e15));
+    _ionization_variables[active_cell].increase_heating(HEATINGTERM_H, dheating_H);
 #ifdef HAS_HELIUM
-    _ionization_variables[active_cell].increase_heating(
-        HEATINGTERM_He,
-        dmean_intensity[ION_He_n] * (photon.get_energy() - 5.948e15));
+    _ionization_variables[active_cell].increase_heating(HEATINGTERM_He, dheating_He);
 #endif
 
     Tracker *tracker = _ionization_variables[active_cell].get_tracker();

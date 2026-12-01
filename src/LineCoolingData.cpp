@@ -661,6 +661,125 @@ LineCoolingData::LineCoolingData() {
     _five_level_collision_strength[OIII][TRANSITION_3_to_4][6] = -8.415e-08;
   }
 
+  /// OIV
+  {
+    // data from Froese Fischer & Tachiev (2004), table 2
+    // ground state: 2P1/2
+    // excited states: 2P3/2, 4P1/2, 4P3/2, 4P5/2
+    // in cm^-1
+    const double energy_levels[4] = {387.22, 71521.87, 71653.76, 71838.32};
+    _five_level_inverse_statistical_weight[OIV][0] = 0.5;
+    _five_level_inverse_statistical_weight[OIV][1] = 0.25;
+    _five_level_inverse_statistical_weight[OIV][2] = 0.5;
+    _five_level_inverse_statistical_weight[OIV][3] = 0.25;
+    _five_level_inverse_statistical_weight[OIV][4] = 1. / 6.;
+    // convert energy levels to energy differences (and convert units)
+    _five_level_energy_difference[OIV][TRANSITION_0_to_1] =
+        energy_levels[0] * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_0_to_2] =
+        energy_levels[1] * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_0_to_3] =
+        energy_levels[2] * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_0_to_4] =
+        energy_levels[3] * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_1_to_2] =
+        (energy_levels[1] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_1_to_3] =
+        (energy_levels[2] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_1_to_4] =
+        (energy_levels[3] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_2_to_3] =
+        (energy_levels[2] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_2_to_4] =
+        (energy_levels[3] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[OIV][TRANSITION_3_to_4] =
+        (energy_levels[3] - energy_levels[2]) * hc_over_k;
+    // we sum contributions of all types (in s^-1)
+    _five_level_transition_probability[OIV][TRANSITION_0_to_1] = 5.220e-4;   // 1.761e-10 (E2) + 5.220e-4 (M1)
+    _five_level_transition_probability[OIV][TRANSITION_0_to_2] = 1.493e3;    // 1.493e+3 (E1) 
+    _five_level_transition_probability[OIV][TRANSITION_0_to_3] = 3.908e1;    // 3.908e+1 (E1) + 1.213e+2 (M2)
+    _five_level_transition_probability[OIV][TRANSITION_0_to_4] = 4.649e-3;   // 4.649e-3 (M2)
+    _five_level_transition_probability[OIV][TRANSITION_1_to_2] = 1.466e3;    // 1.466e+3 (E1) + 3.632e-3 (M2)
+    _five_level_transition_probability[OIV][TRANSITION_1_to_3] = 2.944e2;    // 2.944e+2 (E1) + 7.324e-4 (M2)
+    _five_level_transition_probability[OIV][TRANSITION_1_to_4] = 1.194e3;    // 1.194e+3 (E1) + 1.560e-2 (M2)
+    _five_level_transition_probability[OIV][TRANSITION_2_to_3] = 0.;
+    _five_level_transition_probability[OIV][TRANSITION_2_to_4] = 0.;
+    _five_level_transition_probability[OIV][TRANSITION_3_to_4] = 0.;
+    // our own fits to the data of Tayal (2006)
+    // these fits were made with the script data/linecooling/gamma_OIV.py
+    // (this script also outputs the code below)
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][0] = -1.293e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][1] = 4.491e-03;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][2] = 4.110e+00;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][3] = -7.948e-04;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][4] = -1.345e-09;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][5] = -4.485e+05;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_1][6] = -8.190e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][0] = -6.539e-03;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][1] = 3.328e-05;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][2] = 2.445e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][3] = -3.475e-06;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][4] = 9.496e-06;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][5] = 4.833e-05;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_2][6] = 3.598e-06;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][0] = -4.813e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][1] = 1.482e-02;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][2] = 3.699e+00;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][3] = -1.418e-03;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][4] = -1.335e-08;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][5] = -1.279e+02;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_3][6] = -3.386e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][0] = 2.212e-02;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][1] = 1.509e-05;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][2] = 1.372e-01;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][3] = -1.627e-06;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][4] = 3.791e-03;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][5] = 6.365e-08;
+    _five_level_collision_strength[OIV][TRANSITION_0_to_4][6] = 4.748e-09;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][0] = 2.212e-02;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][1] = 1.509e-05;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][2] = 1.372e-01;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][3] = -1.627e-06;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][4] = 3.791e-03;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][5] = 6.365e-08;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_2][6] = 4.748e-09;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][0] = -1.154e-02;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][1] = 9.479e-05;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][2] = 5.580e-01;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][3] = -9.898e-06;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][4] = 8.938e-06;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][5] = 1.514e-04;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_3][6] = 1.130e-05;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][0] = 1.078e-03;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][1] = 1.068e-04;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][2] = 7.969e-01;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][3] = -1.129e-05;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][4] = 9.210e-04;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][5] = 1.741e-06;
+    _five_level_collision_strength[OIV][TRANSITION_1_to_4][6] = 1.301e-07;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][0] = 1.433e-03;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][1] = 1.379e-04;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][2] = 7.603e-01;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][3] = -1.459e-05;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][4] = 7.773e-04;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][5] = 2.778e-06;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_3][6] = 2.083e-07;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][0] = -9.884e-02;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][1] = 7.228e-04;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][2] = 8.301e-01;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][3] = -8.939e-05;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][4] = -4.514e-10;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][5] = -1.325e+04;
+    _five_level_collision_strength[OIV][TRANSITION_2_to_4][6] = -6.448e-01;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][0] = -1.166e-01;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][1] = 2.350e-03;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][2] = 2.598e+00;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][3] = -2.865e-04;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][4] = -1.361e-09;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][5] = -1.317e+04;
+    _five_level_collision_strength[OIV][TRANSITION_3_to_4][6] = -6.420e-01;
+  }
+
   /// NeIII
   {
     // data from Galavis, Mendoza & Zeippen (1997), tables 6 and 7
@@ -778,6 +897,244 @@ LineCoolingData::LineCoolingData() {
     _five_level_collision_strength[NeIII][TRANSITION_3_to_4][4] = 3.941e-03;
     _five_level_collision_strength[NeIII][TRANSITION_3_to_4][5] = -1.725e-07;
     _five_level_collision_strength[NeIII][TRANSITION_3_to_4][6] = -1.298e-08;
+  }
+
+// NeIV
+  {
+    // data from Froese Fischer & Tachiev (2004), table 4 (Z=10)
+    // ground state: 4S3/2
+    // excited states: 2D5/2, 2D3/2, 2P1/2, 2P3/2
+    // in cm^-1
+    const double energy_levels[4] = {41532.04, 41575.27, 62587.44, 62592.44};
+    _five_level_inverse_statistical_weight[NeIV][0] = 0.25;
+    _five_level_inverse_statistical_weight[NeIV][1] = 1. / 6.;
+    _five_level_inverse_statistical_weight[NeIV][2] = 0.25;
+    _five_level_inverse_statistical_weight[NeIV][3] = 0.5;
+    _five_level_inverse_statistical_weight[NeIV][4] = 0.25;
+    // convert energy levels to energy differences (and convert units)
+    _five_level_energy_difference[NeIV][TRANSITION_0_to_1] =
+        energy_levels[0] * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_0_to_2] =
+        energy_levels[1] * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_0_to_3] =
+        energy_levels[2] * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_0_to_4] =
+        energy_levels[3] * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_1_to_2] =
+        (energy_levels[1] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_1_to_3] =
+        (energy_levels[2] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_1_to_4] =
+        (energy_levels[3] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_2_to_3] =
+        (energy_levels[2] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_2_to_4] =
+        (energy_levels[3] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[NeIV][TRANSITION_3_to_4] =
+        (energy_levels[3] - energy_levels[2]) * hc_over_k;
+    // we sum contributions of all types (in s^-1)
+    _five_level_transition_probability[NeIV][TRANSITION_0_to_1] = 5.815e-4;   // 3.935e-4 (E2) + 1.880e-4 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_0_to_2] = 5.503e-3;   // 2.562e-4 (E2) + 5.247e-3 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_0_to_3] = 5.104e-1;   // 1.600e-5 (E2) + 5.104e-1 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_0_to_4] = 1.267e0;    // 7.003e-8 (E2) + 1.267e+0 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_1_to_2] = 1.306e-6;   // 4.249e-18 (E2) + 1.306e-6 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_1_to_3] = 1.042e-1;   // 1.042e-1 (E2)
+    _five_level_transition_probability[NeIV][TRANSITION_1_to_4] = 3.779e-1;   // 1.823e-1 (E2) + 1.956e-1 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_2_to_3] = 3.709e-1;   // 1.551e-1 (E2) + 2.158e-1 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_2_to_4] = 4.220e-1;   // 7.663e-2 (E2) + 3.454e-1 (M1)
+    _five_level_transition_probability[NeIV][TRANSITION_3_to_4] = 1.391e-9;   // 2P1/2 - 2P3/2 M1 (5.00 cm^-1)
+    // our own fits to the data of Ramsbottom, Bell & Keenan (1998)
+    // these fits were made with the script data/linecooling/gamma_NeIV.py
+    // (this script also outputs the code below)
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][0] = -1.046e-02;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][1] = 6.908e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][2] = 8.961e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][3] = -6.862e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][4] = 3.472e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][5] = 2.033e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_1][6] = 1.496e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][0] = -9.125e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][1] = 4.472e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][2] = 5.914e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][3] = -4.447e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][4] = 2.738e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][5] = 1.685e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_2][6] = 1.241e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][0] = -4.503e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][1] = 2.078e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][2] = 2.857e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][3] = -2.039e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][4] = -2.989e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][5] = -5.810e-07;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_3][6] = -4.196e-08;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][0] = 2.237e-02;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][1] = 3.328e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][2] = 1.192e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][3] = -3.424e-07;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][4] = -2.146e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][5] = -1.442e-08;
+    _five_level_collision_strength[NeIV][TRANSITION_0_to_4][6] = -1.029e-09;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][0] = -1.007e-02;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][1] = 9.863e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][2] = 1.297e+00;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][3] = -9.804e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][4] = 5.015e-07;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][5] = 2.023e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_2][6] = 1.491e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][0] = -9.551e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][1] = 5.936e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][2] = 7.757e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][3] = -5.910e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][4] = -1.101e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][5] = -5.644e-07;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_3][6] = -4.160e-08;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][0] = -8.415e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][1] = 2.692e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][2] = 3.405e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][3] = -2.710e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][4] = -1.538e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][5] = -2.085e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_1_to_4][6] = -1.553e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][0] = -7.371e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][1] = 3.501e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][2] = 4.671e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][3] = -3.496e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][4] = -6.516e-07;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][5] = -5.778e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_3][6] = -4.267e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][0] = -1.434e-02;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][1] = 2.476e-05;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][2] = 2.852e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][3] = -2.454e-06;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][4] = 7.146e-08;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][5] = 3.469e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_2_to_4][6] = 2.552e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][0] = -8.911e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][1] = 2.959e-01;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][2] = 2.229e+01;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][3] = -1.003e-02;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][4] = 2.616e-03;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][5] = -8.834e-04;
+    _five_level_collision_strength[NeIV][TRANSITION_3_to_4][6] = -6.716e-05;
+  }
+
+// NeV
+  {
+    // data from Galavis, Mendoza & Zeippen (1997), tables 4 and 5
+    // ground state: 3P0
+    // excited states: 3P1, 3P2, 1D2, 1S0
+    // in cm^-1
+    const double energy_levels[4] = {413., 1111., 30291., 63915.};
+    _five_level_inverse_statistical_weight[NeV][ 0 ] = 1.;
+    _five_level_inverse_statistical_weight[NeV][ 1 ] = 1. / 3.;
+    _five_level_inverse_statistical_weight[NeV][ 2 ] = 0.2;
+    _five_level_inverse_statistical_weight[NeV][ 3 ] = 0.2;
+    _five_level_inverse_statistical_weight[NeV][ 4 ] = 1.;
+    // convert energy levels to energy differences (and convert units)
+    _five_level_energy_difference[NeV][TRANSITION_0_to_1] =
+        energy_levels[0] * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_0_to_2] =
+        energy_levels[1] * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_0_to_3] =
+        energy_levels[2] * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_0_to_4] =
+        energy_levels[3] * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_1_to_2] =
+        (energy_levels[1] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_1_to_3] =
+        (energy_levels[2] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_1_to_4] =
+        (energy_levels[3] - energy_levels[0]) * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_2_to_3] =
+        (energy_levels[2] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_2_to_4] =
+        (energy_levels[3] - energy_levels[1]) * hc_over_k;
+    _five_level_energy_difference[NeV][TRANSITION_3_to_4] =
+        (energy_levels[3] - energy_levels[2]) * hc_over_k;
+    // we sum contributions of all types (in s^-1)
+    _five_level_transition_probability[NeV][TRANSITION_0_to_1] = 1.266e-3;
+    _five_level_transition_probability[NeV][TRANSITION_0_to_2] = 4.973e-9;
+    _five_level_transition_probability[NeV][TRANSITION_0_to_3] = 1.936e-5;
+    _five_level_transition_probability[NeV][TRANSITION_0_to_4] = 0.;
+    _five_level_transition_probability[NeV][TRANSITION_1_to_2] = 4.585e-3;
+    _five_level_transition_probability[NeV][TRANSITION_1_to_3] = 1.252e-1;
+    _five_level_transition_probability[NeV][TRANSITION_1_to_4] = 3.993e0;
+    _five_level_transition_probability[NeV][TRANSITION_2_to_3] = 3.449e-1;
+    _five_level_transition_probability[NeV][TRANSITION_2_to_4] = 3.289e-3;
+    _five_level_transition_probability[NeV][TRANSITION_3_to_4] = 2.8345e0;
+    // our own fits to the data of Ramsbottom, Bell & Keenan (1998)
+    // these fits were made with the script data/linecooling/gamma_NeIV.py
+    // (this script also outputs the code below)
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][0] = 1.790e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][1] = -2.855e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][2] = 6.173e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][3] = 2.831e-05;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][4] = 4.021e-06;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][5] = -7.656e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_1][6] = -5.661e-05;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][0] = -6.283e-03;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][1] = -1.915e-03;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][2] = 4.275e+00;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][3] = 1.894e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][4] = 1.557e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][5] = -1.298e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_2][6] = -9.595e-06;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][0] = 1.307e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][1] = -3.383e-05;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][2] = 1.025e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][3] = 3.495e-06;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][4] = 4.036e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][5] = -1.304e-06;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_3][6] = -9.833e-08;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][0] = -2.475e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][1] = 2.824e-02;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][2] = 2.068e-01;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][3] = 3.142e-04;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][4] = 5.686e-11;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][5] = -4.989e+08;
+    _five_level_collision_strength[NeV][TRANSITION_0_to_4][6] = -9.899e-01;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][0] = 3.869e-02;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][1] = -4.038e-03;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][2] = 9.043e+00;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][3] = 3.995e-04;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][4] = 5.096e-04;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][5] = -8.387e-05;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_2][6] = -6.198e-06;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][0] = 1.307e-01;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][1] = -1.015e-04;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][2] = 3.074e-01;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][3] = 1.048e-05;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][4] = 4.101e-04;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][5] = -3.849e-06;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_3][6] = -2.903e-07;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][0] = -2.475e-01;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][1] = 8.396e-02;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][2] = 6.205e-01;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][3] = 9.384e-04;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][4] = 1.706e-10;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][5] = -4.943e+08;
+    _five_level_collision_strength[NeV][TRANSITION_1_to_4][6] = -9.899e-01;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][0] = 1.307e-01;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][1] = -1.692e-04;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][2] = 5.125e-01;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][3] = 1.748e-05;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][4] = -4.424e-03;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][5] = 5.947e-07;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_3][6] = 4.486e-08;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][0] = -2.475e-01;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][1] = 1.392e-01;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][2] = 1.034e+00;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][3] = 1.560e-03;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][4] = 2.843e-10;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][5] = -4.916e+08;
+    _five_level_collision_strength[NeV][TRANSITION_2_to_4][6] = -9.898e-01;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][0] = 3.958e-02;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][1] = -5.323e-04;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][2] = 7.876e-01;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][3] = 5.706e-05;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][4] = 1.677e-04;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][5] = -6.107e-05;
+    _five_level_collision_strength[NeV][TRANSITION_3_to_4][6] = -4.640e-06;
   }
 
   /// SII

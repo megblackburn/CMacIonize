@@ -61,7 +61,7 @@ PlanckPhotonSourceSpectrum::PlanckPhotonSourceSpectrum(double temperature,
 
   // some constants
   // in units 13.6 eV (corresponds to 54.4 eV)
-  const double max_frequency = 4.;
+  const double max_frequency = 284./13.6;
   // 13.6 eV in Hz
   const double min_frequency = 3.289e15;
   // Planck constant (in J s)

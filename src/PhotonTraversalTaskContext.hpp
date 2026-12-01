@@ -243,7 +243,6 @@ public:
       const bool stored = traversal_thread_context.store_photon(
           result, photon, _max_photon_distance);
 
-
       if (!stored) {
         if (_statistics != nullptr) {
           if (result == 0) {

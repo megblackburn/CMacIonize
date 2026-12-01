@@ -84,7 +84,7 @@ private:
       _outgoing_spectra_by_type;
 
   const double min_frequency = 3.289e15;
-  const double max_frequency = 4. * min_frequency;
+  const double max_frequency = (284./13.6) * min_frequency;
   const double _bin_width = (max_frequency - min_frequency) / numbins;
 
   // Step-resolved global HDF5 histories (using uint32_t for HDF5Tools compatibility)

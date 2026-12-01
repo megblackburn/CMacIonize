@@ -117,19 +117,19 @@ inline void enforce_ionic_simplex(double fractions[NUMBER_OF_IONNAMES]) {
   normalize_group(fractions, ION_He_n, ION_He_p1);
 #endif
 #ifdef HAS_CARBON
-  normalize_group(fractions, ION_C_p1, ION_C_p2);
+  normalize_group(fractions, ION_C_p1, ION_C_p3);
 #endif
 #ifdef HAS_NITROGEN
-  normalize_group(fractions, ION_N_n, ION_N_p2);
+  normalize_group(fractions, ION_N_n, ION_N_p4);
 #endif
 #ifdef HAS_OXYGEN
-  normalize_group(fractions, ION_O_n, ION_O_p3);
+  normalize_group(fractions, ION_O_n, ION_O_p5);
 #endif
 #ifdef HAS_NEON
-  normalize_group(fractions, ION_Ne_n, ION_Ne_p3);
+  normalize_group(fractions, ION_Ne_n, ION_Ne_p7);
 #endif
 #ifdef HAS_SULPHUR
-  normalize_group(fractions, ION_S_p1, ION_S_p3);
+  normalize_group(fractions, ION_S_p1, ION_S_p5);
 #endif
 #ifdef HAS_ARGON
   normalize_group(fractions, ION_Ar_n, ION_Ar_p3);
@@ -412,23 +412,23 @@ inline void limit_outflow_face(
 #endif
 #ifdef HAS_CARBON
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,
-                      outflow_mass_rate, dt, ION_C_p1, ION_C_p2, face);
+                      outflow_mass_rate, dt, ION_C_p1, ION_C_p3, face);
 #endif
 #ifdef HAS_NITROGEN
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,
-                      outflow_mass_rate, dt, ION_N_n, ION_N_p2, face);
+                      outflow_mass_rate, dt, ION_N_n, ION_N_p4, face);
 #endif
 #ifdef HAS_OXYGEN
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,
-                      outflow_mass_rate, dt, ION_O_n, ION_O_p3, face);
+                      outflow_mass_rate, dt, ION_O_n, ION_O_p5, face);
 #endif
 #ifdef HAS_NEON
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,
-                      outflow_mass_rate, dt, ION_Ne_n, ION_Ne_p3, face);
+                      outflow_mass_rate, dt, ION_Ne_n, ION_Ne_p7, face);
 #endif
 #ifdef HAS_SULPHUR
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,
-                      outflow_mass_rate, dt, ION_S_p1, ION_S_p3, face);
+                      outflow_mass_rate, dt, ION_S_p1, ION_S_p5, face);
 #endif
 #ifdef HAS_ARGON
   limit_group_outflow(donor, donor_mass, donor_mass_delta_before,

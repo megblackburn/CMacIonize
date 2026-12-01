@@ -195,6 +195,9 @@ void PhotonSource::set_cross_sections(Photon &photon, double energy) const {
 #ifdef HAS_HELIUM
   photon.set_cross_section_He_corr(_abundances.get_abundance(ELEMENT_He) *
                                    photon.get_cross_section(ION_He_n));
+  photon.set_cross_section_He2_corr(_abundances.get_abundance(ELEMENT_He) *
+                                    photon.get_cross_section(ION_He_p1));
+  photon.set_abundance_He(_abundances.get_abundance(ELEMENT_He));
 #endif
 }
 

@@ -46,8 +46,14 @@ enum LineCoolingDataFiveLevelElement {
   OII,
   /*! @brief Oxygen III. */
   OIII,
+  /*! @brief Oxygen IV. */
+  OIV,
   /*! @brief Neon III. */
   NeIII,
+  /*! @brief Neon IV. */
+  NeIV,
+  /*! @brief Neon V. */
+  NeV,
   /*! @brief Sulphur II. */
   SII,
   /*! @brief Sulphur III. */
@@ -142,10 +148,10 @@ enum LineCoolingDataTransition {
  *  - Butler, K. & Zeippen, C. J. 1994, A&AS, 108, 1
  *    (http://adsabs.harvard.edu/abs/1994A%26AS..108....1B) (NeIII)
  *  - Froese Fischer, C. & Tachiev, G. 2004, ADNDT, 87, 1
- *    (http://adsabs.harvard.edu/abs/2004ADNDT..87....1F) (NI, OII, CII, CIII)
+ *    (http://adsabs.harvard.edu/abs/2004ADNDT..87....1F) (NI, OII, OIV, NeIV, CII, CIII)
  *  - Galavis, M. E., Mendoza, C. & Zeippen, C. J. 1997, A&AS, 123, 159
  *    (http://adsabs.harvard.edu/abs/1997A%26AS..123..159G) (NII, OI, OIII,
- *    NeIII)
+ *    NeIII, NeV)
  *  - Galavis, M. E., Mendoza, C. & Zeippen, C. J. 1998, A&AS, 131, 499
  *    (http://adsabs.harvard.edu/abs/1998A%26AS..131..499G) (NIII)
  *  - Griffin, D. C, Mitnik, D. M., Badnell, N. R. 2001, JPhB, 34, 4401
@@ -157,7 +163,7 @@ enum LineCoolingDataTransition {
  *  - Kisielius, R., Storey, P. J., Ferland, G. J. & Keenan, F. P. 2009, MNRAS,
  *    397, 903 (http://adsabs.harvard.edu/abs/2009MNRAS.397..903K) (OII)
  *  - Lennon, D. J. & Burke, V. M. 1994, A&AS, 103, 273
- *    (http://adsabs.harvard.edu/abs/1994A%26AS..103..273L) (NII, OIII)
+ *    (http://adsabs.harvard.edu/abs/1994A%26AS..103..273L) (NII, OIII, NeV)
  *  - Martin, W. C., Zalubas, R. & Musgrove, A. 1990, JPCRD, 19, 821
  *    (http://adsabs.harvard.edu/abs/1990JPCRD..19..821M) (SIV)
  *  - Mendoza, C. & Zeippen, C. J. 1982, MNRAS, 199, 1025
@@ -168,12 +174,16 @@ enum LineCoolingDataTransition {
  *    May 16--18, 1994, Eds.: Robert Williams and Mario Livio, Cambridge
  *    University Press, p. 8.
  *    (http://adsabs.harvard.edu/abs/1995aelm.conf....8P) (SIV)
+ *  - Ramsbottom, C. A., Bell, K. L. & Keenan, F. P. 1998, MNRAS, 293, 233
+ *    (https://scixplorer.org/abs/1998MNRAS.293..233R/abstract?fromADS=true&ads_compat=1) (NeIV)
  *  - Saraph, H. E. & Storey, P. J. 1999, A&AS, 134, 369
  *    (http://adsabs.harvard.edu/abs/1999A%26AS..134..369S) (SIV)
  *  - Saraph, H. E. & Tully, J. A. 1994, A&AS, 107, 29
  *    (http://adsabs.harvard.edu/abs/1994A%26AS..107...29S) (NeII)
  *  - Tayal, S. S. 2000, ADNDT, 76, 191
  *    (http://adsabs.harvard.edu/abs/2000ADNDT..76..191T) (NI)
+ *  - Tayal, S. S. 2006, ApJS, 166, 634
+ *    (https://iopscience.iop.org/article/10.1086/507075) (OIV)
  *  - Tayal, S. S. 2008, A&A, 486, 629
  *    (http://adsabs.harvard.edu/abs/2008A%26A...486..629T) (CII)
  *  - Tayal, S. S. & Zatsarinny, O. 2010, ApJS, 188, 32

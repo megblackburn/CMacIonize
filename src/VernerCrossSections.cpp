@@ -62,45 +62,11 @@ VernerCrossSections::VernerCrossSections() {
      std::istringstream linestream(line);
      linestream >> _draine_freq[i] >>  _draine_kappa[i];
 
-
-
-
-
-
      _draine_freq[i] = 299792458./(_draine_freq[i]*1e-6); // to Hz
    //  _draine_kappa_si[i] = _draine_kappa[i]; //already in SI
 
 
    }
-
-// this was really wrong! comment out!
-  //  std::stringstream filenamestream2;
-  //   filenamestream2 << DRAINEDATALOCATION
-  //                  << "DraineDustGr.dat";
-  //   std::ifstream drfile2(filenamestream2.str());
-  //  std::getline(drfile2, line);
-  //  std::getline(drfile2, line);
-  //  std::getline(drfile2,line);
-
-  //  // now parse the remaining lines
-  //  for (uint_fast32_t i = 0; i < _num_dust_vals; ++i) {
-  //    std::getline(drfile2, line);
-  //    std::istringstream linestream(line);
-  //    linestream >> dummy1 >> _draine_kappa_gr[i];
-
-  //    //NOTE - I am using lambda axis from the Silicate file, under the assumption the Graphite file is interpolated on the same axis.
-
-  //    _draine_kappa_gr[i] = _draine_kappa_gr[i]; // already in SI
-
-
-
-
-  //  }
-
-
-
-
-
 
 
    _min_logE = std::log(_draine_freq[0]);
@@ -401,7 +367,7 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
   case ION_He_n:
     return get_cross_section_verner(2, 2, 1, energy);
   case ION_He_p1:
-    return 0.0;
+    return get_cross_section_verner(2, 1, 1, energy);
 #endif
 
 #ifdef HAS_CARBON
@@ -410,6 +376,8 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
            get_cross_section_verner(6, 5, 2, energy);
   case ION_C_p2:
     return get_cross_section_verner(6, 4, 2, energy);
+  case ION_C_p3:
+    return get_cross_section_verner(6, 3, 2, energy);
 #endif
 
 #ifdef HAS_NITROGEN
@@ -420,7 +388,12 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
     return get_cross_section_verner(7, 6, 3, energy) +
            get_cross_section_verner(7, 6, 2, energy);
   case ION_N_p2:
-    return get_cross_section_verner(7, 5, 3, energy);
+    return get_cross_section_verner(7, 5, 3, energy) +
+           get_cross_section_verner(7, 5, 2, energy);
+  case ION_N_p3:
+    return get_cross_section_verner(7, 4, 2, energy);
+  case ION_N_p4:
+    return get_cross_section_verner(7, 3, 2, energy);
 #endif
 
 #ifdef HAS_OXYGEN
@@ -431,9 +404,15 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
     return get_cross_section_verner(8, 7, 3, energy) +
            get_cross_section_verner(8, 7, 2, energy);
   case ION_O_p2:
-    return 0.0;
+    return get_cross_section_verner(8, 6, 3, energy) +
+           get_cross_section_verner(8, 6, 2, energy);
   case ION_O_p3:
-    return 0.0;
+    return get_cross_section_verner(8, 5, 3, energy) +
+           get_cross_section_verner(8, 5, 2, energy);
+  case ION_O_p4:
+    return get_cross_section_verner(8, 4, 2, energy);
+  case ION_O_p5:
+    return get_cross_section_verner(8, 3, 2, energy);
 #endif
 
 #ifdef HAS_NEON
@@ -441,11 +420,24 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
     return get_cross_section_verner(10, 10, 3, energy) +
            get_cross_section_verner(10, 10, 2, energy);
   case ION_Ne_p1:
-    return get_cross_section_verner(10, 9, 3, energy);
+    return get_cross_section_verner(10, 9, 3, energy) +
+           get_cross_section_verner(10, 9, 2, energy);
   case ION_Ne_p2:
-    return 0.0;
+    return get_cross_section_verner(10, 8, 3, energy) +
+           get_cross_section_verner(10, 8, 2, energy);
   case ION_Ne_p3:
-    return 0.0;
+    return get_cross_section_verner(10, 7, 3, energy) +
+           get_cross_section_verner(10, 7, 2, energy);
+  case ION_Ne_p4:
+    return get_cross_section_verner(10, 6, 3, energy) +
+           get_cross_section_verner(10, 6, 2, energy);
+  case ION_Ne_p5:
+    return get_cross_section_verner(10, 5, 3, energy) +
+           get_cross_section_verner(10, 5, 2, energy);
+  case ION_Ne_p6:
+    return get_cross_section_verner(10, 4, 2, energy);
+  case ION_Ne_p7:
+    return get_cross_section_verner(10, 3, 2, energy);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -456,7 +448,12 @@ double VernerCrossSections::get_cross_section(const int_fast32_t ion,
     return get_cross_section_verner(16, 14, 5, energy) +
            get_cross_section_verner(16, 14, 4, energy);
   case ION_S_p3:
-    return get_cross_section_verner(16, 13, 5, energy);
+    return get_cross_section_verner(16, 13, 5, energy) +
+           get_cross_section_verner(16, 13, 4, energy);
+  case ION_S_p4:
+    return get_cross_section_verner(16, 12, 4, energy);
+  case ION_S_p5:
+    return get_cross_section_verner(16, 11, 4, energy);
 #endif
 
 #ifdef HAS_MAGNESIUM

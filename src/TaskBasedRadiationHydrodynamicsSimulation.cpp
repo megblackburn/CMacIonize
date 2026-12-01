@@ -898,21 +898,31 @@ if (_do_FUV_heating) {
   // Analytic [C II]  + [O I] fine-structure cooling
   auto compute_fine_structure_metals = [&]() {
     const double n_H0 = n * h0; // m^-3
-    const double Z_scale = 1.0;
+    
 
     // 1. [C II] 
     const double q_CII_H0 = 8.0e-16 * std::pow(temp / 100.0, 0.07);
     const double q_CII_e  = 2.8e-13 * std::pow(temp / 100.0, -0.5);
     const double A_CII    = 2.29e-6;
     const double E_CII    = 1.259e-21;
+    #ifdef HAS_CARBON 
+    const double x_Cplus = abund[CII];
+    #else
+    const double Z_scale = 1.0;
     const double x_Cplus  = 1.4e-4 * Z_scale * h0;
+    #endif
     const double r_up_CII = (q_CII_H0 * n_H0 + q_CII_e * ne) * 2.0 * std::exp(-91.2 / temp);
     const double r_dn_CII = (q_CII_H0 * n_H0 + q_CII_e * ne) + A_CII;
     const double cool_CII = (x_Cplus * n) * E_CII * A_CII * (r_up_CII / (r_up_CII + r_dn_CII));
 
     // 2. [O I] (collisional excitation of O^0 by H^0)
     const double L_OI_H0  = 1.2e-37 * std::pow(temp / 100.0, 0.42) * std::exp(-227.7 / temp);
+    #ifdef HAS_OXYGEN
+    const double n_O0 = abund[OI] * n;;
+    const double cool_OI = n_O0 * L_OI_H0 * n_H0 / (1.0 + n_H0 / 5.0e11);
+    #else
     const double cool_OI  = Z_scale * n_H0 * L_OI_H0 * n_H0 / (1.0 + n_H0 / 5.0e11);
+    #endif 
 
     return std::max(0.0, (cool_CII + cool_OI) / inverse_volume);
   };
@@ -991,7 +1001,7 @@ if (_do_FUV_heating) {
       const double P_ff = 1.42e-40 * gff * sqrtT * num_dens_brem;
       const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
       double minT = 157821.0; // 13.6 eV/kB
-      double maxT = 631286.0; // 54.4 eV/kB
+      double maxT = 3295683.0; // 284 eV/kB
       const double x1 = minT/temp;
       const double x2 = maxT/temp;
       const double E1_x1 = (x1 > 0.0 && x1 < 700.0) ? gsl_sf_expint_E1(x1) : 0.0;
@@ -1086,22 +1096,32 @@ if (_do_FUV_heating) {
             U_ion = jH / (average_H_cross_section * ne * c);
           }
           const double E_excess_eV = E_excess / 1.602176634e-19; // eV
-          // Use energy excess to estimate the hardness of the radiation field
-          // if < 2.5 eV then no ++ ions, if > 6 eV then fully ++ ions
+          // Soft EUV hardness (16-20 eV photons -> ++ ions)
           const double f_hardness = std::min(1.0, std::max(0.0, (E_excess_eV - 2.5) / 3.5));
+          // Hard EUV / soft X-ray hardness (> 41 eV excess -> h*nu > 54.4 eV -> OIV, NeIV, NeV)
+          const double f_hard_54 = std::min(1.0, std::max(0.0, (E_excess_eV - 41.0) / 30.0));
+          const double f_hard_84 = std::min(1.0, std::max(0.0, (E_excess_eV - 84.0) / 50.0));
 
-          // ++ fraction is capped at 60%.
-          const double f_pp = 0.60 * f_hardness * (U_ion / (U_ion + 3.0e-3));
-          const double f_p  = 1.0 - f_pp;
+          const double u_factor = U_ion / (U_ion + 3.0e-3);
+          const double f_pp   = 0.60 * f_hardness * u_factor;
+          const double f_p    = 1.0 - f_pp;
+          const double f_o4   = 0.50 * f_hard_54 * u_factor * f_pp;
+          const double f_ne4  = 0.45 * f_hard_54 * u_factor * f_pp;
+          const double f_ne5  = 0.35 * f_hard_84 * u_factor * f_ne4;
 
+          // Asplund et al. (2009) costants for solar abundances, scaled by Z_scale
           fixed_abund[NII]   = f_p  * x_hp * (6.76e-5 * Z_scale);
           fixed_abund[NIII]  = f_pp * x_hp * (6.76e-5 * Z_scale);
           fixed_abund[OII]   = f_p  * x_hp * (4.90e-4 * Z_scale);
-          fixed_abund[OIII]  = f_pp * x_hp * (4.90e-4 * Z_scale);
+          fixed_abund[OIII]  = (f_pp - f_o4) * x_hp * (4.90e-4 * Z_scale);
+          fixed_abund[OIV]   = f_o4 * x_hp * (4.90e-4 * Z_scale);
           fixed_abund[NeII]  = f_p  * x_hp * (8.51e-5 * Z_scale);
-          fixed_abund[NeIII] = f_pp * x_hp * (8.51e-5 * Z_scale);
+          fixed_abund[NeIII] = (f_pp - f_ne4) * x_hp * (8.51e-5 * Z_scale);
+          fixed_abund[NeIV]  = (f_ne4 - f_ne5) * x_hp * (8.51e-5 * Z_scale);
+          fixed_abund[NeV]   = f_ne5 * x_hp * (8.51e-5 * Z_scale);
           fixed_abund[SII]   = (1.0 - 0.8 * f_pp) * x_hp * (1.32e-5 * Z_scale);
           fixed_abund[SIII]  = (0.8 * f_pp)       * x_hp * (1.32e-5 * Z_scale);
+
 
           const double line_cool = (line_cooling_table == nullptr)
                                        ? line_cooling_data.get_cooling(temp, ne, fixed_abund)
@@ -1251,6 +1271,8 @@ double abund[LINECOOLINGDATA_NUMELEMENTS] = {};
                  ionization_variables.get_ionic_fraction(ION_O_p1);
     abund[OIII] = abundances.get_abundance(ELEMENT_O) *
                   ionization_variables.get_ionic_fraction(ION_O_p2);
+    abund[OIV] = abundances.get_abundance(ELEMENT_O) *
+                 ionization_variables.get_ionic_fraction(ION_O_p3);
 #endif
 
 #ifdef HAS_NEON
@@ -1258,6 +1280,10 @@ double abund[LINECOOLINGDATA_NUMELEMENTS] = {};
                   ionization_variables.get_ionic_fraction(ION_Ne_p1);
     abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
                    ionization_variables.get_ionic_fraction(ION_Ne_p2);
+    abund[NeIV] = abundances.get_abundance(ELEMENT_Ne) *
+                  ionization_variables.get_ionic_fraction(ION_Ne_p3);
+    abund[NeV] = abundances.get_abundance(ELEMENT_Ne) *
+                 ionization_variables.get_ionic_fraction(ION_Ne_p4);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -1414,6 +1440,8 @@ inline static void do_cooling(IonizationVariables &ionization_variables,
                  ionization_variables.get_ionic_fraction(ION_O_p1);
     abund[OIII] = abundances.get_abundance(ELEMENT_O) *
                   ionization_variables.get_ionic_fraction(ION_O_p2);
+    abund[OIV] = abundances.get_abundance(ELEMENT_O) *
+                 ionization_variables.get_ionic_fraction(ION_O_p3);
 #endif
 
 #ifdef HAS_NEON
@@ -1421,6 +1449,10 @@ inline static void do_cooling(IonizationVariables &ionization_variables,
                   ionization_variables.get_ionic_fraction(ION_Ne_p1);
     abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
                    ionization_variables.get_ionic_fraction(ION_Ne_p2);
+    abund[NeIV] = abundances.get_abundance(ELEMENT_Ne) *
+                  ionization_variables.get_ionic_fraction(ION_Ne_p3);
+    abund[NeV] = abundances.get_abundance(ELEMENT_Ne) * 
+                 ionization_variables.get_ionic_fraction(ION_Ne_p4);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -1784,7 +1816,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   const bool _diffuse_field_present = _diffuse_field_flag || _time_dependent_diffuse_field_flag; 
 
   const bool _include_shock_diffuse_photons = params->get_value< bool >(
-      "TaskBasedRadiationHydrodynamicsSimulation:include shock diffuse photons", false);
+      "TaskBasedRadiationHydrodynamicsSimulation:include shock diffuse photons", true);
 
 
   const bool _skip_hydro_step = params->get_value< bool >(
@@ -2504,50 +2536,42 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   }
 
 
-
   if (do_self_gravity) {
+      const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
+      const size_t total_cells =
+          (num_orig_subgrids > 0)
+              ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
+              : 0;
 
+      BarnesHutTree tree(simulation_box.get_box().get_sides(),
+                         simulation_box.get_box().get_anchor(),
+                         self_grav_theta, total_cells);
+      tree.build_parallel(grid_creator);
 
-    BarnesHutTree tree(simulation_box.get_box().get_sides(),simulation_box.get_box().get_anchor(),self_grav_theta);
-
-
-    AtomicValue< size_t > igrid(0);
-    while (igrid.value() < grid_creator->number_of_original_subgrids()) {
-      const size_t this_igrid = igrid.post_increment();
-      if (this_igrid < grid_creator->number_of_original_subgrids()) {
-        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-        for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
-             ++it) {
-               tree.insert(it);
-        }
-
-      }
-    }
-
-    igrid.set(0);
+      AtomicValue< size_t > igrid(0);
 #ifdef HAVE_OPENMP
 #pragma omp parallel default(shared)
 #endif
-    while (igrid.value() < grid_creator->number_of_original_subgrids()) {
-      const size_t this_igrid = igrid.post_increment();
-      if (this_igrid < grid_creator->number_of_original_subgrids()) {
-        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-        for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
-             ++it) {
+      while (igrid.value() < num_orig_subgrids) {
+        const size_t this_igrid = igrid.post_increment();
+        if (this_igrid < num_orig_subgrids) {
+          HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
+          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
+            if (external_potential == nullptr) {
+              it.get_hydro_variables().set_gravitational_potential(0.0);
+            }
             CoordinateVector<double> accel = tree.compute_gravity(it);
-            if (external_potential!= nullptr){
-              it.get_hydro_variables().set_gravitational_acceleration(accel + it.get_hydro_variables().get_gravitational_acceleration());
+            if (external_potential != nullptr) {
+              it.get_hydro_variables().set_gravitational_acceleration(
+                  accel + it.get_hydro_variables().get_gravitational_acceleration());
             } else {
               it.get_hydro_variables().set_gravitational_acceleration(accel);
             }
-
+          }
         }
-
       }
     }
 
-
-  }
 
   if (sourcedistribution != nullptr) {
   // do the initial stellar feedback
@@ -2955,8 +2979,35 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             }
             stop_parallel_timing_block();
           }
+
+          {
+              AtomicValue< size_t > igrid(0);
+              start_parallel_timing_block();
+    #ifdef HAVE_OPENMP
+    #pragma omp parallel default(shared)
+    #endif
+              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
+                const size_t this_igrid = igrid.post_increment();
+                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
+                  HydroDensitySubGrid &subgrid =
+                      *grid_creator->get_subgrid(this_igrid);
+                  for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
+                    subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
+                  }
+                }
+              }
+              stop_parallel_timing_block();
+            }
+
+          
+          if (combinedsourcedistribution != nullptr) {
+            combinedsourcedistribution->cache_shock_sources(grid_creator);
+          }
+
           // START OF ITERATION LOOP
           for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
+            const double tl = omp_get_wtime();
+            std::cout << "starting loop (" << (tl-t0) << " s)." << std::endl;
 
             if (log) {
               log->write_status("Starting loop ", iloop, ".");
@@ -2989,82 +3040,23 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             bool diffuse_updated = false;
             if (hydrogendiffusesourcedistribution != nullptr) {
               diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            //  std::cout << "Hydrogen diffuse lum: " << hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
             bool helium_diffuse_updated = false;
             if (heliumdiffusesourcedistribution != nullptr) {
               helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            //  std::cout << "Helium diffuse lum: " << heliumdiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
+
 
             if (combinedsourcedistribution != nullptr) {
               combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
+            //  std::cout << "Combined diffuse lum: " << combinedsourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
+            const double td = omp_get_wtime();
+            std::cout << "diffuse updated (" << (td-t0) << " s)." << std::endl;
 
-            // update subgrid copies
-            std::vector< uint_fast8_t > levels(
-                grid_creator->number_of_original_subgrids(), 0);
-
-            if (sourcedistribution != nullptr) {
-              const photonsourcenumber_t number_of_sources =
-                  sourcedistribution->get_number_of_sources();
-              for (photonsourcenumber_t isource = 0; isource < number_of_sources;
-                   ++isource) {
-                const CoordinateVector<> position =
-                    sourcedistribution->get_position(isource);
-                if (!simulation_box.get_box().inside(position)) {
-                  if (log) {
-                    log->write_warning(
-                        "Ignoring photon source outside the simulation box.");
-                  }
-                  continue;
-                }
-                DensitySubGridCreator< HydroDensitySubGrid >::iterator gridit =
-                    grid_creator->get_subgrid(position);
-                levels[gridit.get_index()] = source_copy_level;
-              }
-            }
-
-            // COMBINED DIFFUSE SUBGRIDS (H + He + Shock)
-            if (combinedsourcedistribution != nullptr) {
-              const photonsourcenumber_t number_of_diffuse =
-                  combinedsourcedistribution->get_number_of_diffuse_sources();
-              for (photonsourcenumber_t isource_d = 0;
-                   isource_d < number_of_diffuse; ++isource_d) {
-                const size_t diffuse_subgrid_index =
-                    combinedsourcedistribution->get_diffuse_subgrid_index(isource_d);
-                levels[diffuse_subgrid_index] = source_copy_level;
-              }
-            }
-
-
-            // impose copy restrictions
-            {
-              uint_fast8_t max_level = 0;
-              const size_t levelsize = levels.size();
-              for (size_t i = 0; i < levelsize; ++i) {
-                max_level = std::max(max_level, levels[i]);
-              }
-
-              size_t ngbs[6];
-              while (max_level > 0) {
-                for (size_t i = 0; i < levelsize; ++i) {
-                  if (levels[i] == max_level) {
-                    const uint_fast8_t numngbs =
-                        grid_creator->get_neighbours(i, ngbs);
-                    for (uint_fast8_t ingb = 0; ingb < numngbs; ++ingb) {
-                      const size_t ngbi = ngbs[ingb];
-                      if (levels[ngbi] < levels[i] - 1) {
-                        levels[ngbi] = levels[i] - 1;
-                      }
-                    }
-                  }
-                }
-                --max_level;
-              }
-            }
-            grid_creator->update_copies(levels);
-            // update copies
             grid_creator->update_copy_properties();
-
 
             // reset mean intensity counters
             {
@@ -3082,26 +3074,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               }
               stop_parallel_timing_block();
             }
-
-
-           {
-              AtomicValue< size_t > igrid(0);
-              start_parallel_timing_block();
-    #ifdef HAVE_OPENMP
-    #pragma omp parallel default(shared)
-    #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  HydroDensitySubGrid &subgrid =
-                      *grid_creator->get_subgrid(this_igrid);
-                  for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
-                    subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
-                  }
-                }
-              }
-              stop_parallel_timing_block();
-            }
+            
 
             // reset the photon source information
            // stellar_photon_source.reset();
@@ -3268,6 +3241,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               }
             }
             
+            const double tdis = omp_get_wtime();
+            std::cout << "dispatched (" << (tdis-t0) << " s)." << std::endl;
 
             AtomicValue< bool > global_run_flag(true);
             AtomicValue< uint_fast64_t > num_photon_done(0);
@@ -3313,6 +3288,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               *buffers, *grid_creator, *tasks, queues, *shared_queue,
               &pending_photon_tasks);
 
+          const double ttas = omp_get_wtime();
+          std::cout << "tasks defined (" << (ttas-t0) << " s)." << std::endl;
 
           Scheduler scheduler(*tasks, queues, *shared_queue);
 
@@ -4348,67 +4325,43 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
       time_logger.end("gravity");
     }
 
-
     if (do_self_gravity) {
+      const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
+      const size_t total_cells =
+          (num_orig_subgrids > 0)
+              ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
+              : 0;
 
-      BarnesHutTree tree(simulation_box.get_box().get_sides(),simulation_box.get_box().get_anchor(),self_grav_theta);
-
+      BarnesHutTree tree(simulation_box.get_box().get_sides(),
+                         simulation_box.get_box().get_anchor(),
+                         self_grav_theta, total_cells);
+      tree.build_parallel(grid_creator);
 
       AtomicValue< size_t > igrid(0);
-      while (igrid.value() < grid_creator->number_of_original_subgrids()) {
-        const size_t this_igrid = igrid.post_increment();
-        if (this_igrid < grid_creator->number_of_original_subgrids()) {
-          HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
-               ++it) {
-
-
-              tree.insert(it);
-
-
-          }
-
-        }
-      }
-  //    if (sourcedistribution != nullptr) {
-//
-  //      tree.remove_all_particles();
-//
-  //      std::vector<CoordinateVector<double>> sink_pos = sourcedistribution->get_sink_positions();
-  //      std::vector<double> sink_masses = sourcedistribution->get_sink_masses();
-  //      for (size_t i=0;i<sink_masses.size();i++) {
-  //        tree.insert_particle(sink_pos[i],sink_masses[i]);
-  //      }
-//
-  //    }
-
-
-      igrid.set(0);
 #ifdef HAVE_OPENMP
 #pragma omp parallel default(shared)
 #endif
-      while (igrid.value() < grid_creator->number_of_original_subgrids()) {
+      while (igrid.value() < num_orig_subgrids) {
         const size_t this_igrid = igrid.post_increment();
-        if (this_igrid < grid_creator->number_of_original_subgrids()) {
+        if (this_igrid < num_orig_subgrids) {
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
-               ++it) {
-              if (external_potential== nullptr) {
-                it.get_hydro_variables().set_gravitational_potential(0.0);
-              }
-              CoordinateVector<double> accel = tree.compute_gravity(it);
-              if (external_potential!= nullptr){
-                it.get_hydro_variables().set_gravitational_acceleration(accel + it.get_hydro_variables().get_gravitational_acceleration());
-              } else {
-                it.get_hydro_variables().set_gravitational_acceleration(accel);
-              }
-
+          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
+            if (external_potential == nullptr) {
+              it.get_hydro_variables().set_gravitational_potential(0.0);
+            }
+            CoordinateVector<double> accel = tree.compute_gravity(it);
+            if (external_potential != nullptr) {
+              it.get_hydro_variables().set_gravitational_acceleration(
+                  accel + it.get_hydro_variables().get_gravitational_acceleration());
+            } else {
+              it.get_hydro_variables().set_gravitational_acceleration(accel);
+            }
           }
-
         }
       }
-
     }
+
+
 
     // apply the turbulent forcing if applicable
     if (turbulence_forcing != nullptr) {
