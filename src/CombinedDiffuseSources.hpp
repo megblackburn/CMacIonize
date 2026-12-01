@@ -266,7 +266,7 @@ public:
       for (photonsourcenumber_t i = 0; i < nH_src; ++i) {
         const size_t igrid = h_dist->get_diffuse_subgrid_index(i);
         const CoordinateVector<> pos = h_dist->get_diffuse_position(i);
-        auto cellit = (*grid_creator->get_subgrid(igrid)).get_hydro_cell(pos);
+        auto cellit = (*grid_creator->get_subgrid(igrid)).get_cell(pos);
         CellMergeEntry &e = get_or_create_entry(
             igrid, cellit.get_index(), pos, cellit.get_volume(),
             cellit.get_ionization_variables().get_temperature());
@@ -280,7 +280,7 @@ public:
       for (photonsourcenumber_t i = 0; i < nHe_src; ++i) {
         const size_t igrid = he_dist->get_diffuse_subgrid_index(i);
         const CoordinateVector<> pos = he_dist->get_diffuse_position(i);
-        auto cellit = (*grid_creator->get_subgrid(igrid)).get_hydro_cell(pos);
+        auto cellit = (*grid_creator->get_subgrid(igrid)).get_cell(pos);
         CellMergeEntry &e = get_or_create_entry(
             igrid, cellit.get_index(), pos, cellit.get_volume(),
             cellit.get_ionization_variables().get_temperature());

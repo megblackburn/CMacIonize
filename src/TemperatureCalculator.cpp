@@ -1165,13 +1165,17 @@ const double AHe =
 
 #ifdef DO_OUTPUT_PHOTOIONIZATION_RATES
   // set the mean intensity values to the actual physical values
-    // set the mean intensity values to the values in correct physical units
   ionization_variables.set_mean_intensity(ION_H_n, jH);
 #ifdef HAS_HELIUM
   ionization_variables.set_mean_intensity(ION_He_n, jHe);
 #endif
   for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
-    ionization_variables.set_mean_intensity(ion, j[ion]);
+    if (ion == ION_H_n) continue;
+#ifdef HAS_HELIUM
+    if (ion == ION_He_n) continue;
+#endif
+    ionization_variables.set_mean_intensity(
+        ion, jfac * ionization_variables.get_mean_intensity(ion));
   }
 #endif
 
