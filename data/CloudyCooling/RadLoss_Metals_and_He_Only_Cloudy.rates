@@ -1,4 +1,4 @@
-1.6735575e-24	 Cloudy solar metal & He only CIE cooling (erg cm^3/s per n_H*n_e)
+1.6735575e-24	 Cloudy solar metals + He CIE cooling (erg cm^3/s per n_H*n_e)
 temperature (K)	cooling rate (erg cm^3/s)
 1.000000000000e+01	0.000000000000e+00
 1.054040122636e+01	0.000000000000e+00
