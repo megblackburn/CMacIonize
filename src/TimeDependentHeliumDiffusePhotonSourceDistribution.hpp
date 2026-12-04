@@ -285,7 +285,7 @@ public:
    * @param simulation_time Current simulation time (in s).
    * @return True if the distribution changed, false otherwise.
    */
-    virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
+  virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
                       double delta_time) override {
 
     #ifdef HAS_HELIUM
@@ -309,21 +309,40 @@ public:
       const size_t num_subgrids = grid_creator->number_of_original_subgrids();
       const double EPSILON_PHOTONS = 1e-5;
 
-      #pragma omp parallel
-      {
-        std::vector<double> local_lums;
-        std::vector<CoordinateVector<>> local_positions;
-        std::vector<size_t> local_subgrid_indices;
-        std::vector<double> local_photons;
-        std::vector<double> local_channel;
-        double local_total_luminosity = 0.0;
-        double local_total_photons = 0.0;
+      const int max_threads =
+#ifdef HAVE_OPENMP
+          omp_get_max_threads();
+#else
+          1;
+#endif
+      std::vector< std::vector< double > > all_lums(max_threads);
+      std::vector< std::vector< CoordinateVector<> > > all_positions(max_threads);
+      std::vector< std::vector< size_t > > all_subgrid_indices(max_threads);
+      std::vector< std::vector< double > > all_photons(max_threads);
+      std::vector< std::vector< double > > all_channel(max_threads);
+      std::vector< size_t > offsets(max_threads + 1, 0);
+      double total_lum_sum = 0.0;
+      double total_phot_sum = 0.0;
 
-        unsigned int thread_seed = 42 + omp_get_thread_num();
+      #pragma omp parallel reduction(+ : total_lum_sum, total_phot_sum)
+      {
+        const int tid =
+#ifdef HAVE_OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
+        std::vector< double > &local_lums = all_lums[tid];
+        std::vector< CoordinateVector<> > &local_positions = all_positions[tid];
+        std::vector< size_t > &local_subgrid_indices = all_subgrid_indices[tid];
+        std::vector< double > &local_photons = all_photons[tid];
+        std::vector< double > &local_channel = all_channel[tid];
+
+        unsigned int thread_seed = 42 + tid;
         RandomGenerator local_rng;
         local_rng.set_seed(thread_seed);
 
-        #pragma omp for schedule(dynamic, 1)
+        #pragma omp for schedule(dynamic, 4)
         for (size_t this_igrid = 0; this_igrid < num_subgrids; ++this_igrid) {
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
           
@@ -345,7 +364,6 @@ public:
             
             // Wood, Mathis & Ercolano (2004), sections 3.3 and 7
             // Equation 25
-
             const double T4 = temperature * 1.e-4;
 
             const double alpha_1_He = 1.54e-13 * std::pow(T4, -0.486);
@@ -368,75 +386,47 @@ public:
             const double He_Lyalpha_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_LYA);
             const double He_NPEEV_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_NPEEV);
 
-          //  const double H_LyC_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HYDROGEN);
-
             double x = local_rng.get_uniform_random_double();
-            
-
             uint32_t reemission_channel = 0;
 
             if (x <= He_LyC_probability) {
               // He I Lyman continuum
-             // photon_frequency = _HeLyc_spectrum.get_random_frequency(local_rng, temperature);
-             reemission_channel = 0;
-
+              reemission_channel = 0;
             } else if (x <= He_NPEEV_probability) {
               // He 2^3S to 1^1S line emission at 19.8 eV
-             // photon_frequency =  4.788e15;
-             reemission_channel = 1;
-
+              reemission_channel = 1;
             } else if (x <= He_2PC_probability) {
               // He two-photon continuum
               // 28% of photons have energies capable of ionizing hydrogen, so 56% probability in 2 photons.
               double x_emit = local_rng.get_uniform_random_double();
-
               if (x_emit < 0.56) {
-                // emit as He two-photon continuum
-              //  photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
-              reemission_channel = 2;
+                reemission_channel = 2;
               } else {
-                // photon absorbed, no re-emitted photon for this cell
                 continue;
               }
-              
             } else if (x <= He_Lyalpha_probability) {
-              // He I Lyman alpha
-
               // He I Lyman alpha can be absorbed on the spot or converted to He 2-photon continuum emission
-
               const double xh = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
               const double he0 = it.get_ionization_variables().get_ionic_fraction(ION_He_n);
               const double pHots = (xh > 0.0) ? xh / (xh + 77.0 * he0 / std::sqrt(temperature)) : 0.0;
               
               double x_hi = local_rng.get_uniform_random_double();
-
               if (x_hi < pHots) {
-                // photon absorbed on the spot by hydrogen, decide whether to re-emit as H LyC or absorb
-
-                continue; // these photons have been added to the hydrogen diffuse photon source from the ionisation state solver including He lyman contribution
-
+                // photon absorbed on the spot by hydrogen (already accounted for in H diffuse source)
+                continue;
               } else {
                 // photon is converted to He 2-photon continuum emission
-
                 double x_emit = local_rng.get_uniform_random_double();
-
                 if (x_emit < 0.56) {
-                //  photon_frequency = _He2pc_spectrum.get_random_frequency(local_rng, temperature);
                   reemission_channel = 3;
                 } else {
-                  // photon absorbed, no re-emitted photon for this cell
                   continue;
                 }
               }
-
-
-
-
             } else {
               std::cout << "No emission for this cell, x = " << x << ", thres_LyC = " << He_LyC_probability << ", thres_NPEEV = " << He_NPEEV_probability << ", thres_2PC = " << He_2PC_probability << ", thres_Lyalpha = " << He_Lyalpha_probability << std::endl;
-              continue; // No emission for this cell
+              continue;
             }
-
 
             const CoordinateVector<> cell_position = it.get_cell_midpoint();
 
@@ -445,22 +435,38 @@ public:
             local_subgrid_indices.push_back(this_igrid);
             local_photons.push_back(number_of_diffuse_photons);
             local_channel.push_back(reemission_channel);
-            local_total_luminosity += diffuse_photon_rate;
-            local_total_photons += number_of_diffuse_photons;
+            total_lum_sum += diffuse_photon_rate;
+            total_phot_sum += number_of_diffuse_photons;
           }
         }
 
-        #pragma omp critical
+        #pragma omp single
         {
-          _diffuse_source_luminosities.insert(_diffuse_source_luminosities.end(), local_lums.begin(), local_lums.end());
-          _diffuse_source_positions.insert(_diffuse_source_positions.end(), local_positions.begin(), local_positions.end());
-          _diffuse_source_subgrid_indices.insert(_diffuse_source_subgrid_indices.end(), local_subgrid_indices.begin(), local_subgrid_indices.end());
-          _diffuse_photons.insert(_diffuse_photons.end(), local_photons.begin(), local_photons.end());
-          _diffuse_source_channel.insert(_diffuse_source_channel.end(), local_channel.begin(), local_channel.end());
-          _total_diffuse_luminosity += local_total_luminosity;
-          _total_diffuse_photons += local_total_photons;
+          for (int t = 0; t < max_threads; ++t) {
+            offsets[t + 1] = offsets[t] + all_lums[t].size();
+          }
+          const size_t total_count = offsets[max_threads];
+          _diffuse_source_luminosities.resize(total_count);
+          _diffuse_source_positions.resize(total_count);
+          _diffuse_source_subgrid_indices.resize(total_count);
+          _diffuse_photons.resize(total_count);
+          _diffuse_source_channel.resize(total_count);
+        }
+
+        const size_t start = offsets[tid];
+        const size_t count = local_lums.size();
+        for (size_t k = 0; k < count; ++k) {
+          const size_t dst = start + k;
+          _diffuse_source_luminosities[dst] = local_lums[k];
+          _diffuse_source_positions[dst] = local_positions[k];
+          _diffuse_source_subgrid_indices[dst] = local_subgrid_indices[k];
+          _diffuse_photons[dst] = local_photons[k];
+          _diffuse_source_channel[dst] = local_channel[k];
         }
       }
+
+      _total_diffuse_luminosity = total_lum_sum;
+      _total_diffuse_photons = total_phot_sum;
 
       _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
       _snap_diffuse_source_positions = _diffuse_source_positions;
@@ -469,16 +475,15 @@ public:
 
       _last_sf = _total_time;
       updated = true;
-  //  }
 
-    updated = updated && get_total_diffuse_luminosity() > 0.0;
-    return updated;
-    
-    #else 
-    std::cout << "TimeDependentHeliumDiffusePhotonSourceDistribution::update() called, but helium is not enabled. No update performed." << std::endl;
-    return false;
+      updated = updated && get_total_diffuse_luminosity() > 0.0;
+      return updated;
+
+    #else
+      return false;
     #endif
   }
+
 
 
 

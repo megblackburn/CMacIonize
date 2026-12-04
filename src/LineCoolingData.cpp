@@ -2302,61 +2302,70 @@ double LineCoolingTable::get_cooling(
                                           abundances);
   }
 
-  // Below the table floor all of these collisionally excited lines are in
-  // the low-density limit, so their cooling coefficients are linear in n_e.
-  // Clamp only the interpolation coordinate to the table floor and scale the
-  // result back down. This avoids feeding tiny densities to the level solver.
+  static const double minimum_log_temperature =
+      std::log(LINE_COOLING_TABLE_MINIMUM_TEMPERATURE);
+  static const double inv_log_temp_span =
+      (NUMBER_OF_TEMPERATURES - 1) /
+      (std::log(LINE_COOLING_TABLE_MAXIMUM_TEMPERATURE) -
+       minimum_log_temperature);
+
+  static const double minimum_log_density =
+      std::log(LINE_COOLING_TABLE_MINIMUM_ELECTRON_DENSITY);
+  static const double inv_log_dens_span =
+      (NUMBER_OF_ELECTRON_DENSITIES - 1) /
+      (std::log(LINE_COOLING_TABLE_MAXIMUM_ELECTRON_DENSITY) -
+       minimum_log_density);
+
   const double table_electron_density = std::max(
       electron_density, LINE_COOLING_TABLE_MINIMUM_ELECTRON_DENSITY);
   const double low_density_scale =
       electron_density / table_electron_density;
 
-  const double minimum_log_temperature =
-      std::log(LINE_COOLING_TABLE_MINIMUM_TEMPERATURE);
   const double temperature_coordinate =
-      (std::log(temperature) - minimum_log_temperature) /
-      (std::log(LINE_COOLING_TABLE_MAXIMUM_TEMPERATURE) -
-       minimum_log_temperature) *
-      (NUMBER_OF_TEMPERATURES - 1);
+      (std::log(temperature) - minimum_log_temperature) * inv_log_temp_span;
   const size_t temperature_index = std::min(
       static_cast< size_t >(temperature_coordinate), NUMBER_OF_TEMPERATURES - 2);
   const double temperature_fraction =
       temperature_coordinate - temperature_index;
 
-  const double minimum_log_density =
-      std::log(LINE_COOLING_TABLE_MINIMUM_ELECTRON_DENSITY);
   const double density_coordinate =
-      (std::log(table_electron_density) - minimum_log_density) /
-      (std::log(LINE_COOLING_TABLE_MAXIMUM_ELECTRON_DENSITY) -
-       minimum_log_density) *
-      (NUMBER_OF_ELECTRON_DENSITIES - 1);
+      (std::log(table_electron_density) - minimum_log_density) *
+      inv_log_dens_span;
   const size_t density_index = std::min(
       static_cast< size_t >(density_coordinate), NUMBER_OF_ELECTRON_DENSITIES - 2);
   const double density_fraction = density_coordinate - density_index;
 
+  const double one_minus_df = 1. - density_fraction;
+  const double one_minus_tf = 1. - temperature_fraction;
+
   double cooling = 0.;
   for (size_t element = 0; element < LINECOOLINGDATA_NUMELEMENTS; ++element) {
+    const double abund = abundances[element];
+    if (abund <= 0.) {
+      continue;
+    }
     const double lower_temperature =
-        (1. - density_fraction) *
+        one_minus_df *
             _log_coefficients[get_index(temperature_index, density_index,
                                         element)] +
         density_fraction *
             _log_coefficients[get_index(temperature_index, density_index + 1,
                                         element)];
     const double upper_temperature =
-        (1. - density_fraction) *
+        one_minus_df *
             _log_coefficients[get_index(temperature_index + 1, density_index,
                                         element)] +
         density_fraction * _log_coefficients[get_index(
                                temperature_index + 1, density_index + 1,
                                element)];
     const double coefficient = std::exp(
-        (1. - temperature_fraction) * lower_temperature +
+        one_minus_tf * lower_temperature +
         temperature_fraction * upper_temperature);
-    cooling += abundances[element] * coefficient;
+    cooling += abund * coefficient;
   }
   return low_density_scale * cooling;
 }
+
 
 /**
  * @brief Calculate the strength of all emission lines for which we have data.

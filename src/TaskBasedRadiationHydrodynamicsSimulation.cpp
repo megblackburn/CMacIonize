@@ -34,6 +34,7 @@
 #include "CollisionalRates.hpp"
 #include "CommandLineParser.hpp"
 #include "ContinuousPhotonSourceFactory.hpp"
+#include "ChiantiExcitationData.hpp"
 #include "CrossSectionsFactory.hpp"
 #include "DensityFunctionFactory.hpp"
 #include "DensityGridWriterFactory.hpp"
@@ -76,6 +77,9 @@
 #include <memory>
 #include <omp.h>
 #include <gsl/gsl_sf_expint.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 // #include"IonizationVariables.hpp" // mgb 11.10.2025
 
@@ -806,6 +810,7 @@ inline static void get_thermal_gain_loss(double &gain, double &loss,
                               LineCoolingData &line_cooling_data,
                               const LineCoolingTable *line_cooling_table,
                               CollisionalRates &collisional_rates,
+                              ChiantiExcitationData &chianti_excitation_data,
                               double abund[LINECOOLINGDATA_NUMELEMENTS], double AHe,
                               const RadiativeCoolingHandler *radiative_cooling, bool use_cooling_tables,
                               bool diffuse_field_present, double j_weight, double total_dt, const bool include_shock_diffuse_photons){
@@ -813,7 +818,7 @@ inline static void get_thermal_gain_loss(double &gain, double &loss,
 
 double temp = ionization_variables.get_temperature();
 double logT = std::log(temp);
-double sqrtT = std::pow(temp,0.5);
+double sqrtT = std::sqrt(temp);
 
 
 // ---------------------------------------- //
@@ -895,125 +900,189 @@ if (_do_FUV_heating) {
     return 1.0 / (1.0 + std::exp(-x));
   };
 
-  // Analytic [C II]  + [O I] fine-structure cooling
-  auto compute_fine_structure_metals = [&]() {
-    const double n_H0 = n * h0; // m^-3
-    
+    // 1. Free-Free Gaunt Factor Lambda (van Hoof et al. 2014, MNRAS, 444, 420)
+  auto get_van_hoof_gff = [](int Z, double T) -> double {
+    static const double gff_tab[] = {
+        1.102, 1.108, 1.118, 1.135, 1.161, 1.201, 1.258, 1.331,
+        1.410, 1.442, 1.394, 1.298, 1.204, 1.135, 1.090, 1.061, 1.042
+    };
+    const int N_tab = 17;
 
-    // 1. [C II] 
+    const double gamma2 = (157809.1 * Z * Z) / T;
+    const double lg2 = std::min(4.0, std::max(-4.0, std::log10(gamma2)));
+    const double pos = (lg2 - (-4.0)) / 0.5;
+    const int idx = std::min(static_cast<int>(pos), N_tab - 2);
+    const double frac = pos - idx;
+    return (1.0 - frac) * gff_tab[idx] + frac * gff_tab[idx + 1];
+  };
+
+  // 2. Hydrogenic Radiative Recombination Cooling Lambda (Verner96 + Mao et al. 2017)
+  auto get_hydrogenic_recombination_cooling_rate = [](int Z, double T, bool case_A) -> double {
+    constexpr double KB_SI = 1.380649e-23;
+    const double Z2 = static_cast<double>(Z * Z);
+    const double Tz = T / Z2;
+    const double T_eV_scaled = Tz / 11604.518;
+
+    if (case_A) {
+      // Verner & Ferland (1996, ApJS, 103, 467) Case A rate [m^3 s^-1]
+      const double sq0 = std::sqrt(Tz / 3.148);
+      const double sq1 = std::sqrt(Tz / 7.036e5);
+      const double alpha_si = Z * 7.982e-17 / (sq0 * std::pow(1.0 + sq0, 0.252) * std::pow(1.0 + sq1, 1.748));
+
+      // Mao, Kaastra & Badnell (2017, Table 2) Case A dimensionless <E_k> / (k_B T)
+      const double f_A = 8.655 * std::pow(T_eV_scaled, -0.5432) / (1.0 + 10.18 * std::pow(T_eV_scaled, -0.5342));
+      return f_A * KB_SI * T * alpha_si;
+    } else {
+      // Hui & Gnedin (1997) exact Z * alpha_H(T / Z^2) Case B rate [m^3 s^-1]
+      const double lam = 315614.0 / Tz;
+      const double alpha_si = Z * 2.753e-20 * std::pow(lam, 1.500) / std::pow(1.0 + std::pow(lam / 2.740, 0.407), 2.242);
+
+      // Mao, Kaastra & Badnell (2017, Table 2) Case B dimensionless <E_k> / (k_B T)
+      const double f_B = 2.560 * std::pow(T_eV_scaled, -0.4230) / (1.0 + 2.914 * std::pow(T_eV_scaled, -0.4191));
+      return f_B * KB_SI * T * alpha_si;
+    }
+  };
+
+  // 3. He+ Radiative Recombination Cooling Lambda (Verner96 + Mao et al. 2017)
+  auto get_Hep_recombination_cooling_rate = [](double T, double KB_SI, bool case_A) -> double {
+    const double sq0 = std::sqrt(T / 15.54);
+    const double sq1 = std::sqrt(T / 3.676e7);
+    const double alpha_HeI_A = 3.294e-17 / (sq0 * std::pow(1.0 + sq0, 0.309) * std::pow(1.0 + sq1, 1.691));
+
+    const double T_eV = T / 11604.518;
+    if (case_A) {
+      const double f_MKB17_A = 2.354 * std::pow(T_eV, -0.3367) *
+                               ((1.0 + 21.33 * std::pow(T_eV, -0.5675)) / (1.0 + 62.80 * std::pow(T_eV, -0.8875)));
+      return f_MKB17_A * KB_SI * T * alpha_HeI_A;
+    } else {
+      const double T4 = T * 1.0e-4;
+      const double alpha_1s_He = 1.54e-19 * std::pow(T4, -0.486) / (1.0 + std::pow(T / 3.0e5, 0.8));
+      const double alpha_HeI_B = std::max(0.0, alpha_HeI_A - alpha_1s_He);
+      const double f_MKB17_B = 1.011e4 * std::pow(T_eV, -1.348 - 4.330e-3 * std::log10(T_eV)) /
+                               (1.0 + 1.462e4 * std::pow(T_eV, -1.285));
+      return f_MKB17_B * KB_SI * T * alpha_HeI_B;
+    }
+  };
+
+  // 4. Analytic [C II] 158 um + [O I] (63 + 145 um) fine-structure cooling
+  auto compute_fine_structure_metals = [&]() {
+    if (temp > 5.0e4) {
+      return 0.0;
+    }
+    const double n_H0 = n * h0; // m^-3
+    const double Z_scale = 1.0;
+
+    // [C II] 158 um (H0 collisions at all T <= 5e4 K; e- collisions only <= 3000 K
+    // so CHIANTI LineCoolingData handles e- collisions above 3000 K without double-counting)
     const double q_CII_H0 = 8.0e-16 * std::pow(temp / 100.0, 0.07);
-    const double q_CII_e  = 2.8e-13 * std::pow(temp / 100.0, -0.5);
+    const double q_CII_e  = 3.8e-13 * std::pow(temp / 100.0, -0.5); // Tayal (2008) low-T match
     const double A_CII    = 2.29e-6;
     const double E_CII    = 1.259e-21;
-    #ifdef HAS_CARBON 
+    #ifdef HAS_CARBON
     const double x_Cplus = abund[CII];
     #else
-    const double Z_scale = 1.0;
-    const double x_Cplus  = 1.4e-4 * Z_scale * h0;
+    const double x_Cplus = 2.69e-4 * Z_scale;
     #endif
-    const double r_up_CII = (q_CII_H0 * n_H0 + q_CII_e * ne) * 2.0 * std::exp(-91.2 / temp);
-    const double r_dn_CII = (q_CII_H0 * n_H0 + q_CII_e * ne) + A_CII;
+    const double CII_coll_H = q_CII_H0 * n_H0;
+    const double CII_coll_e_used = (temp <= 3000.0) ? (q_CII_e * ne) : 0.0;
+    const double r_up_CII = (CII_coll_H + CII_coll_e_used) * 2.0 * std::exp(-91.2 / temp);
+    const double r_dn_CII = (CII_coll_H + q_CII_e * ne) + A_CII;
     const double cool_CII = (x_Cplus * n) * E_CII * A_CII * (r_up_CII / (r_up_CII + r_dn_CII));
 
-    // 2. [O I] (collisional excitation of O^0 by H^0)
-    const double L_OI_H0  = 1.2e-37 * std::pow(temp / 100.0, 0.42) * std::exp(-227.7 / temp);
+    // [O I] 63 um + 145 um fine-structure (Hollenbach & McKee 1989 / Glover & Jappsen 2007)
+    const double q10_OI_H0 = 9.2e-17 * std::pow(temp / 100.0, 0.67);
+    const double q20_OI_H0 = 4.3e-17 * std::pow(temp / 100.0, 0.67);
+    const double A10_OI    = 8.91e-5;
+    const double E10_OI    = 3.144e-21; // 63.18 um (Delta E / k_B = 227.7 K)
+    const double E20_OI    = 4.509e-21; // 145.5 um (Delta E / k_B = 326.6 K)
     #ifdef HAS_OXYGEN
-    const double n_O0 = abund[OI] * n;;
-    const double cool_OI = n_O0 * L_OI_H0 * n_H0 / (1.0 + n_H0 / 5.0e11);
+    const double n_O0 = abund[OI] * n;
     #else
-    const double cool_OI  = Z_scale * n_H0 * L_OI_H0 * n_H0 / (1.0 + n_H0 / 5.0e11);
-    #endif 
+    const double n_O0 = (4.90e-4 * Z_scale * h0) * n;
+    #endif
+    const double r_up_OI = (q10_OI_H0 * n_H0) * (3.0 / 5.0) * std::exp(-227.7 / temp);
+    const double r_dn_OI = (q10_OI_H0 * n_H0) + A10_OI;
+    const double cool_OI_63  = n_O0 * E10_OI * A10_OI * (r_up_OI / (r_up_OI + r_dn_OI));
+    const double cool_OI_145 = n_O0 * E20_OI * (q20_OI_H0 * n_H0) * 0.2 * std::exp(-326.6 / temp) / (1.0 + n_H0 / 5.0e11);
+    const double cool_OI = cool_OI_63 + cool_OI_145;
 
     return std::max(0.0, (cool_CII + cool_OI) / inverse_volume);
   };
 
-
-  // Analytic non-equilibrium H & He cooling (bremsstrahlung + recombination + excitation)
+  // 5. Analytic non-equilibrium H & He cooling (bremsstrahlung + recombination + CHIANTI excitation)
   auto compute_analytic_H_He_cooling = [&]() {
-
-    // Bremsstrahlung: 
-    double c = 5.5 - logT;
-    double gff = 1.1 + 0.34 * std::exp(-c * c / 3.0);
-
-    // Recombination:
-    const double lam_H = 315614.0 / temp;
-    double Lhp = 3.435e-43 * nenhp * temp * std::pow(lam_H, 1.970) /
-                 std::pow(1.0 + std::pow(lam_H / 2.250, 0.376), 3.720);
-    if (diffuse_field_present) {
-      Lhp = 1.778e-42 * nenhp * temp * std::pow(lam_H, 1.965) /
-            std::pow(1.0 + std::pow(lam_H / 0.541, 0.502), 2.697);
+    if (ne <= 0.0) {
+      return 0.0;
     }
+
+    const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
+    const bool case_A = diffuse_field_present;
+
+    // Free-Free Bremsstrahlung (van Hoof et al. 2014 exact thermally averaged Gaunt factors)
+    const double gff_Z1 = get_van_hoof_gff(1, temp);
+    double P_ff = 1.42e-40 * gff_Z1 * sqrtT * nenhp;
+
+    // H+ Radiative Recombination Cooling (Z = 1, temp, case_A)
+    const double Lhp = nenhp * get_hydrogenic_recombination_cooling_rate(1, temp, case_A);
+
+    // H I Collisional Excitation Cooling (CHIANTI lookup table)
+    const double loss_HI_coll_ex =
+        chianti_excitation_data.get_HI_cooling_rate(temp) * ne * (n * h0);
+
 #ifdef HAS_HELIUM
-    // He+ Recombination:
     const double hepp = std::max(0.0, 1.0 - he0 - hep);
     const double nenhepp = ne * hepp * n * AHe;
-    double Lhep = 1.55e-39 * nenhep * std::pow(temp, 0.3647);
-    if (diffuse_field_present) {
-      const double T4 = temp * 1.e-4;
-      const double alpha_1_He = 1.54e-13 * std::pow(T4, -0.486) * 1.e-6; // Hummer & Storey (1998) & Benjamin et al 1999
-      const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
-      // 1.04 from beta_1/alpha_1 in Osterbrock & Ferland (2006) Table 3.5 
-      const double E_kin_1s = 1.04 * kB * temp; 
-      Lhep += E_kin_1s * alpha_1_He * nenhep; 
-    }
-    // He++ Recombination:
-    // always case B as no recombination emission tracked
-    const double T_hepp = 0.25 * temp;
-    const double Lhepp = 4.0 * 2.85e-40 * nenhepp * std::sqrt(T_hepp) *
-                         (5.914 - 0.5 * std::log(T_hepp) + 0.01184 * std::cbrt(T_hepp));
 
-    // He+ & He0 collisional excitation cooling (Black (1981) & Cen (1992))
-    const double lambda_Hep = 5.54e-30 * std::pow(temp, -0.397) *
-                                 std::exp(-473638.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
-    const double lambda_He0 = 9.38e-35 * sqrtT *
-                              std::exp(-285335.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
-    const double loss_Hep_coll_ex = lambda_Hep * ne * (hep * n * AHe);
-    const double loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
+    // Add He+ (Z=1) and He2+ (Z=2) free-free bremsstrahlung
+    const double gff_Z2 = get_van_hoof_gff(2, temp);
+    P_ff += 1.42e-40 * sqrtT * (gff_Z1 * nenhep + 4.0 * gff_Z2 * nenhepp);
 
-    double h_he_loss = 1.42e-40 * gff * sqrtT * (nenhp + nenhep + 4.0 * nenhepp) +
-                       Lhp + Lhep + Lhepp + loss_Hep_coll_ex + loss_He0_coll_ex;
+    // He+ Radiative + Dielectronic Recombination Cooling
+    const double Lhep_rad = nenhep * get_Hep_recombination_cooling_rate(temp, kB, case_A);
+    const double Lhep_dr  = 1.24e-26 * nenhep * std::pow(temp, -1.5) *
+                            std::exp(-470000.0 / temp) *
+                            (1.0 + 0.3 * std::exp(-94000.0 / temp));
+
+    // He2+ Radiative Recombination Cooling (Z = 2, temp, always Case B)
+    const double Lhepp = nenhepp * get_hydrogenic_recombination_cooling_rate(2, temp, false);
+
+    // He I & He II Collisional Excitation Cooling (CHIANTI lookup tables)
+    const double loss_He0_coll_ex =
+        chianti_excitation_data.get_HeI_cooling_rate(temp) * ne * (he0 * n * AHe);
+    const double loss_Hep_coll_ex =
+        chianti_excitation_data.get_HeII_cooling_rate(temp) * ne * (hep * n * AHe);
+
+    double h_he_loss = P_ff + Lhp + Lhep_rad + Lhep_dr + Lhepp +
+                       loss_HI_coll_ex + loss_He0_coll_ex + loss_Hep_coll_ex;
 
     if (include_shock_diffuse_photons) {
-      // Accumulate the diffuse ionizing photon rates from collisional excitation (He+ & He0) 
-      const double hep_photon_number = 1.105 * total_dt * loss_Hep_coll_ex / (6.5385e-18) / inverse_volume; // photons s^-1
-      const double he0_photon_number = total_dt * loss_He0_coll_ex / (3.3998e-18) / inverse_volume; // photons s^-1
+      const double hep_photon_number = 1.105 * total_dt * loss_Hep_coll_ex / (6.5385e-18) / inverse_volume;
+      const double he0_photon_number = total_dt * loss_He0_coll_ex / (3.3998e-18) / inverse_volume;
 
       ionization_variables.increment_Hep_excitation_photon_number(hep_photon_number);
       ionization_variables.increment_He0_excitation_photon_number(he0_photon_number);
     }
 #else
-    double h_he_loss = 1.42e-40 * gff * sqrtT * nenhp + Lhp;
+    double h_he_loss = P_ff + Lhp + loss_HI_coll_ex;
 #endif
 
-    // H I Lyman-alpha collisional excitation cooling (Kim et al. 2023 Eq. 42)
-    const double T4_lya = temp * 1.0e-4;
-    const double k12_lya = 5.31e-14 * (std::pow(T4_lya, 0.15) / (1.0 + std::pow(T4_lya / 5.0, 0.65))) *
-                          std::exp(-11.84 / T4_lya);
-    const double E21_lya = 1.634688e-18; // 10.2 eV in Joules
-    h_he_loss += E21_lya * k12_lya * ne * (n * h0);
-
     if (include_shock_diffuse_photons) {
-      // Accumulate the diffuse ionizing photon rate from Bremstrahlung 
-      double num_dens_brem = nenhp;
-      #ifdef HAS_HELIUM
-      num_dens_brem += nenhep + 4.0 * nenhepp;
-      #endif
-      const double P_ff = 1.42e-40 * gff * sqrtT * num_dens_brem;
-      const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
-      double minT = 157821.0; // 13.6 eV/kB
-      double maxT = 3295683.0; // 284 eV/kB
-      const double x1 = minT/temp;
-      const double x2 = maxT/temp;
+      const double minT = 157821.0;  // 13.6 eV / kB
+      const double maxT = 3295683.0; // 284 eV / kB
+      const double x1 = minT / temp;
+      const double x2 = maxT / temp;
       const double E1_x1 = (x1 > 0.0 && x1 < 700.0) ? gsl_sf_expint_E1(x1) : 0.0;
       const double E1_x2 = (x2 > 0.0 && x2 < 700.0) ? gsl_sf_expint_E1(x2) : 0.0;
       const double E1_diff = std::max(0.0, E1_x1 - E1_x2);
-        
-      const double bremsstrahlung_photon_number = total_dt * (P_ff / (kB * temp)) * E1_diff / inverse_volume; // photons s^-1
+
+      const double bremsstrahlung_photon_number =
+          total_dt * (P_ff / (kB * temp)) * E1_diff / inverse_volume;
       ionization_variables.increment_bremsstrahlung_photon_number(bremsstrahlung_photon_number);
     }
 
     return std::max(0.0, h_he_loss / inverse_volume);
   };
+
 
   if (!radiative_cooling->is_metal_only()) {
     // REVERT TO ORIGINAL COOLING
@@ -1052,76 +1121,74 @@ if (_do_FUV_heating) {
 
     }
 
-  } else {
-    // The Cloudy cooling rates are being used...
-    // These are from a Cloudy model with no background UV fields and H (& He) contributions not present (if He is not included -> metals + He only)
+    } else {
+    // The Cloudy cooling rates are being used for high-temperature coronal metals (w_cie),
+    // blended smoothly across 20,000 - 35,000 K with low-T fine-structure & nebular lines (1 - w_cie).
     double metal_loss = 0.;
+    const double w_cie = sigmoid_weight(temp, 27500.0, 1875.0);
 
     if (use_cooling_tables) {
-      // H-only mode (metal ions not tracked):
-      // 1. [C II] 158 um + [O I] 63 um fine-structure cooling (temp <= 3000 K, gated on FUV or CR heating)
-      // 2. Direct LineCoolingData/Table call above 3000 K 
-      // 3. Smooth sigmoid transition into Cloudy CIE table across 20,000 - 35,000 K (Similar to Kim+23 Eq. 40)
-      const double w_cie = sigmoid_weight(temp, 27500.0, 1875.0);
-
+      // H/He-only mode (metal ions not tracked individually):
+      // 1. [C II] 158 um + [O I] (63 + 145 um) fine-structure cooling (temp <= 5e4 K, gated on FUV or CR)
+      // 2. Direct LineCoolingData/Table call above 3000 K (including e- impact C II)
+      // 3. Smooth sigmoid transition into Cloudy CIE metal table across 20,000 - 35,000 K (Kim+23 Eq. 40)
       double cool_low = 0.0;
       if (w_cie < 0.9999) {
         double cool_fs = 0.0;
-        if ((_do_FUV_heating || ionization_variables.get_cosmic_ray_ionization_rate() > 0.0) && temp <= 3000.0) {
+        if ((_do_FUV_heating || ionization_variables.get_cosmic_ray_ionization_rate() > 0.0) && temp <= 5.0e4) {
           cool_fs = compute_fine_structure_metals();
         }
 
         double cool_neb = 0.0;
         const double x_hp = std::max(0.0, 1.0 - h0);
         if (temp > 3000.0) {
-          // Approximate the nebular component for metal cooling lines in the warm gas region based on ionization parameter and spectral hardness.
-          // Future plan is to constrain this based on explicitly tracked cooling in benchmark tests.
-
           double fixed_abund[LINECOOLINGDATA_NUMELEMENTS] = {0.0};
           const double Z_scale = 0.67; // Use 0.67 for Lexington metallicities, 1.0 for solar
 
-          // use the jH and hH to estimate the ionisation parameter through excess energy
+          // Estimate ionization parameter U and spectral hardness from mean intensity & heating
           const double jH = ionization_variables.get_mean_intensity(ION_H_n) * j_weight;
-          const double hH = ionization_variables.get_heating(HEATINGTERM_H);
-          const double E_0 = 2.178703e-18; // 13.60 eV in Joules
-          const double cross_section_0 = 6.304e-22; // m^2
-          const double c = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_LIGHTSPEED);
+          double f_p = 1.0, f_pp = 0.0, f_o4 = 0.0, f_ne4 = 0.0, f_ne5 = 0.0;
+          if (jH > 0.0 && ne > 0.0) {
+            const double hH = ionization_variables.get_heating(HEATINGTERM_H);
+            const double E_0 = 2.178703e-18;
+            const double cross_section_0 = 6.304e-22;
+            const double c = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_LIGHTSPEED);
 
-          const double E_excess = (jH > 0.) ? std::max(0.0, hH / jH) : 0.;
-          const double average_H_cross_section = cross_section_0 * std::pow(E_0 / (E_0 + E_excess), 2.8);
+            const double E_excess = std::max(0.0, hH / jH);
+            const double average_H_cross_section = (E_excess > 0.0)
+                ? cross_section_0 * std::pow(E_0 / (E_0 + E_excess), 2.8)
+                : cross_section_0;
 
-          // find the ionization parameter
-          double U_ion = 0.0;
-          if (ne > 0. && average_H_cross_section > 0.) {
-            U_ion = jH / (average_H_cross_section * ne * c);
+            const double U_ion = jH / (average_H_cross_section * ne * c);
+            const double E_excess_eV = E_excess / 1.602176634e-19;
+            const double f_hardness = std::min(1.0, std::max(0.0, (E_excess_eV - 2.5) / 3.5));
+            const double f_hard_54  = std::min(1.0, std::max(0.0, (E_excess_eV - 41.0) / 30.0));
+            const double f_hard_84  = std::min(1.0, std::max(0.0, (E_excess_eV - 84.0) / 50.0));
+
+            const double u_factor = U_ion / (U_ion + 3.0e-3);
+            f_pp  = 0.60 * f_hardness * u_factor;
+            f_p   = 1.0 - f_pp;
+            f_o4  = 0.50 * f_hard_54 * u_factor * f_pp;
+            f_ne4 = 0.45 * f_hard_54 * u_factor * f_pp;
+            f_ne5 = 0.35 * f_hard_84 * u_factor * f_ne4;
           }
-          const double E_excess_eV = E_excess / 1.602176634e-19; // eV
-          // Soft EUV hardness (16-20 eV photons -> ++ ions)
-          const double f_hardness = std::min(1.0, std::max(0.0, (E_excess_eV - 2.5) / 3.5));
-          // Hard EUV / soft X-ray hardness (> 41 eV excess -> h*nu > 54.4 eV -> OIV, NeIV, NeV)
-          const double f_hard_54 = std::min(1.0, std::max(0.0, (E_excess_eV - 41.0) / 30.0));
-          const double f_hard_84 = std::min(1.0, std::max(0.0, (E_excess_eV - 84.0) / 50.0));
 
-          const double u_factor = U_ion / (U_ion + 3.0e-3);
-          const double f_pp   = 0.60 * f_hardness * u_factor;
-          const double f_p    = 1.0 - f_pp;
-          const double f_o4   = 0.50 * f_hard_54 * u_factor * f_pp;
-          const double f_ne4  = 0.45 * f_hard_54 * u_factor * f_pp;
-          const double f_ne5  = 0.35 * f_hard_84 * u_factor * f_ne4;
-
-          // Asplund et al. (2009) costants for solar abundances, scaled by Z_scale
-          fixed_abund[NII]   = f_p  * x_hp * (6.76e-5 * Z_scale);
-          fixed_abund[NIII]  = f_pp * x_hp * (6.76e-5 * Z_scale);
-          fixed_abund[OII]   = f_p  * x_hp * (4.90e-4 * Z_scale);
-          fixed_abund[OIII]  = (f_pp - f_o4) * x_hp * (4.90e-4 * Z_scale);
-          fixed_abund[OIV]   = f_o4 * x_hp * (4.90e-4 * Z_scale);
-          fixed_abund[NeII]  = f_p  * x_hp * (8.51e-5 * Z_scale);
-          fixed_abund[NeIII] = (f_pp - f_ne4) * x_hp * (8.51e-5 * Z_scale);
-          fixed_abund[NeIV]  = (f_ne4 - f_ne5) * x_hp * (8.51e-5 * Z_scale);
-          fixed_abund[NeV]   = f_ne5 * x_hp * (8.51e-5 * Z_scale);
-          fixed_abund[SII]   = (1.0 - 0.8 * f_pp) * x_hp * (1.32e-5 * Z_scale);
-          fixed_abund[SIII]  = (0.8 * f_pp)       * x_hp * (1.32e-5 * Z_scale);
-
+          const double xZ = x_hp * Z_scale;
+          // Include C II above 3000 K for 5-level e- impact cooling (158 um + UV 2326 A)
+          fixed_abund[CII]   = 2.69e-4 * Z_scale;
+          fixed_abund[NII]   = f_p * (6.76e-5 * xZ);
+          fixed_abund[OII]   = f_p * (4.90e-4 * xZ);
+          fixed_abund[NeII]  = f_p * (8.51e-5 * xZ);
+          fixed_abund[SII]   = (1.0 - 0.8 * f_pp) * (1.32e-5 * xZ);
+          if (f_pp > 0.0) {
+            fixed_abund[NIII]  = f_pp * (6.76e-5 * xZ);
+            fixed_abund[OIII]  = (f_pp - f_o4) * (4.90e-4 * xZ);
+            fixed_abund[OIV]   = f_o4 * (4.90e-4 * xZ);
+            fixed_abund[NeIII] = (f_pp - f_ne4) * (8.51e-5 * xZ);
+            fixed_abund[NeIV]  = (f_ne4 - f_ne5) * (8.51e-5 * xZ);
+            fixed_abund[NeV]   = f_ne5 * (8.51e-5 * xZ);
+            fixed_abund[SIII]  = (0.8 * f_pp) * (1.32e-5 * xZ);
+          }
 
           const double line_cool = (line_cooling_table == nullptr)
                                        ? line_cooling_data.get_cooling(temp, ne, fixed_abund)
@@ -1137,9 +1204,9 @@ if (_do_FUV_heating) {
           : 0.0;
 
       if (include_shock_diffuse_photons) {
-        // Accumulate the CIE metal line cooling ionizing photon rate
         if (w_cie > 0.0001 && radiative_cooling != nullptr) {
-          const double cie_metal_photon_number = total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume; // photons s^-1  
+          const double cie_metal_photon_number =
+              total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume;
           ionization_variables.increment_cie_metal_photon_number(cie_metal_photon_number);
         }
       }
@@ -1147,44 +1214,42 @@ if (_do_FUV_heating) {
       metal_loss = (1.0 - w_cie) * cool_low + w_cie * cool_high;
 
     } else {
-      // find the metal cooling loss explicitly from the tracked metal lines
-      const double w_cie = sigmoid_weight(temp, 27500., 1875.);
-
-      double cool_fs = 0.0;
-      if ((_do_FUV_heating || ionization_variables.get_cosmic_ray_ionization_rate() > 0.0) && temp <= 3000.0) {
-        cool_fs = compute_fine_structure_metals();
+      // Explicit metal ion tracking mode:
+      double cool_low = 0.0;
+      if (w_cie < 0.9999) {
+        double cool_fs = 0.0;
+        if ((_do_FUV_heating || ionization_variables.get_cosmic_ray_ionization_rate() > 0.0) && temp <= 5.0e4) {
+          cool_fs = compute_fine_structure_metals();
+        }
+        const double cool_line = (temp > 3000.0)
+            ? std::max(0.0, ((line_cooling_table == nullptr)
+                                 ? line_cooling_data.get_cooling(temp, ne, abund)
+                                 : line_cooling_table->get_cooling(temp, ne, abund)) * n / inverse_volume)
+            : 0.0;
+        cool_low = cool_fs + cool_line;
       }
-      const double cool_line = (temp > 3000.0 && w_cie < 0.9999)
-          ? (line_cooling_table == nullptr
-                 ? line_cooling_data.get_cooling(temp, ne, abund)
-                 : line_cooling_table->get_cooling(temp, ne, abund)) * n / inverse_volume
-          : 0.0;
+
       const double cool_cie = (w_cie > 0.0001 && radiative_cooling != nullptr)
-          ? radiative_cooling->get_cooling_rate(temp) * n * ne / inverse_volume
+          ? std::max(0.0, radiative_cooling->get_cooling_rate(temp) * n * ne / inverse_volume)
           : 0.0;
 
-      metal_loss = cool_fs + (1.0 - w_cie) * cool_line + w_cie * cool_cie;
+      metal_loss = (1.0 - w_cie) * cool_low + w_cie * cool_cie;
 
       if (include_shock_diffuse_photons) {
-        // Accumulate the CIE metal line cooling ionizing photon rate
         if (w_cie > 0.0001 && radiative_cooling != nullptr) {
-          const double cie_metal_photon_number = total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume; // photons s^-1  
+          const double cie_metal_photon_number =
+              total_dt * w_cie * radiative_cooling->get_ionizing_emissivity(temp) * n * ne / inverse_volume;
           ionization_variables.increment_cie_metal_photon_number(cie_metal_photon_number);
         }
       }
     }
 
-    // total loss is then the metal cooling + the H & He contribution
-    // H & He are not included in the Cloudy cooling rates as Cloudy assumes Collisional Ionisation Equilibrium 
-    // we evolve H and He in a time-dependent way and thus require (slightly less accurate) first-order approximations for the H & He cooling.
+    // Total radiative + collisional cooling = Metals + non-equilibrium H & He
     loss = metal_loss + compute_analytic_H_He_cooling();
-    
   }
   cmac_assert_message(loss == loss, "loss=%g,T=%g,h0=%g,ne=%g", loss, temp, h0, ne);
 
-  // Collisional Ionisation Losses
-  // All forms of cooling must also account for the collisional ionisation losses
-
+  // Collisional Ionization Losses (H0, He0, He+)
   const double chi_H_J = 2.178703e-18; // 13.60 eV in Joules
   const double gammaH  = collisional_rates.get_collisional_rate(ION_H_n, temp); // m^3 s^-1
   double coll_ion_loss = chi_H_J * ne * (n * h0) * gammaH;
@@ -1200,9 +1265,8 @@ if (_do_FUV_heating) {
 
   loss += coll_ion_loss / inverse_volume;
   loss = std::max(loss, 0.0);
-
-
 }
+
 
 inline static void do_explicit_heat_cool(IonizationVariables &ionization_variables,
                               HydroVariables &hydro_variables,
@@ -1214,6 +1278,7 @@ inline static void do_explicit_heat_cool(IonizationVariables &ionization_variabl
                               LineCoolingData &line_cooling_data,
                               const LineCoolingTable *line_cooling_table,
                               CollisionalRates &collisional_rates,
+                              ChiantiExcitationData &chianti_excitation_data,
                               Abundances &abundances, bool use_cooling_tables, const bool _do_FUV_heating, const bool _attenuate_FUV_heating,
                               const double fuv_cell_field_strength, const bool diffuse_field_present, double j_weight, const bool include_shock_diffuse_photons) {
 
@@ -1338,7 +1403,7 @@ while (clock < total_dt) {
   time_left = total_dt - clock;
 
   get_thermal_gain_loss(gain, loss, ionization_variables, inverse_volume, _do_FUV_heating, _attenuate_FUV_heating, fuv_cell_field_strength,
-                              line_cooling_data, line_cooling_table, collisional_rates, abund, AHe,
+                              line_cooling_data, line_cooling_table, collisional_rates, chianti_excitation_data, abund, AHe,
                               radiative_cooling, use_cooling_tables, diffuse_field_present, j_weight, total_dt, include_shock_diffuse_photons);
 
   
@@ -1779,6 +1844,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   // these files should be configured by CMake and put in a location that is
   // stored in a CMake configured header
   LineCoolingData line_cooling_data;
+  ChiantiExcitationData chianti_excitation_data;
 
   // third: read in the parameters of the run from a parameter file. This file
   // should be read by a ParameterFileParser object that acts as a dictionary
@@ -2737,6 +2803,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
       }
     }
 
+
     // COMBINED DIFFUSE FIELD SOURCES (H + He + Shock)
     {
       photonsourcenumber_t number_of_diffuse_sources =
@@ -2760,6 +2827,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         levels[gridit.get_index()] = source_copy_level;
       }
     }
+
 
     // impose copy restrictions
     {
@@ -2944,6 +3012,17 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
       has_active_source = has_active_source || has_active_diffuse_He_sources;
     }
 
+    // check if the shock/cooling channels have spawned any diffuse sources
+    if (combinedsourcedistribution != nullptr &&
+        _time_dependent_diffuse_field_flag  && _include_shock_diffuse_photons) {
+      combinedsourcedistribution->cache_shock_sources(grid_creator);
+      bool has_active_diff_source = false;
+      if (combinedsourcedistribution->get_total_cached_shock_photons() > 0. ) {
+        has_active_diff_source = true;
+      }
+      has_active_source = has_active_source || has_active_diff_source;
+    }
+
 
     if (has_active_source) {
       // Time-dependent ionization with a time-dependent diffuse field component
@@ -2980,29 +3059,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             stop_parallel_timing_block();
           }
 
-          {
-              AtomicValue< size_t > igrid(0);
-              start_parallel_timing_block();
-    #ifdef HAVE_OPENMP
-    #pragma omp parallel default(shared)
-    #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  HydroDensitySubGrid &subgrid =
-                      *grid_creator->get_subgrid(this_igrid);
-                  for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
-                    subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
-                  }
-                }
-              }
-              stop_parallel_timing_block();
-            }
-
-          
-          if (combinedsourcedistribution != nullptr) {
-            combinedsourcedistribution->cache_shock_sources(grid_creator);
-          }
 
           // START OF ITERATION LOOP
           for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
@@ -3053,6 +3109,97 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
             //  std::cout << "Combined diffuse lum: " << combinedsourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
+ 
+           // update subgrid copies
+            const size_t levelsize = grid_creator->number_of_original_subgrids();
+            std::vector< uint_fast8_t > levels(levelsize, 0);
+
+            if (sourcedistribution != nullptr) {
+              const photonsourcenumber_t number_of_sources =
+                  sourcedistribution->get_number_of_sources();
+              for (photonsourcenumber_t isource = 0; isource < number_of_sources;
+                   ++isource) {
+                const CoordinateVector<> position =
+                    sourcedistribution->get_position(isource);
+                if (!simulation_box.get_box().inside(position)) {
+                  if (log) {
+                    log->write_warning(
+                        "Ignoring photon source outside the simulation box.");
+                  }
+                  continue;
+                }
+                DensitySubGridCreator< HydroDensitySubGrid >::iterator gridit =
+                    grid_creator->get_subgrid(position);
+                levels[gridit.get_index()] = source_copy_level;
+              }
+            }
+
+            if (combinedsourcedistribution != nullptr &&
+                combinedsourcedistribution->get_total_diffuse_luminosity() > 0.) {
+              const photonsourcenumber_t number_of_diffuse =
+                  combinedsourcedistribution->get_number_of_diffuse_sources();
+              #ifdef HAVE_OPENMP
+              #pragma omp parallel for schedule(static) if(number_of_diffuse > 10000)
+              #endif
+              for (photonsourcenumber_t isource_d = 0;
+                   isource_d < number_of_diffuse; ++isource_d) {
+                const size_t diffuse_subgrid_index =
+                    combinedsourcedistribution->get_diffuse_subgrid_index(isource_d);
+                if (levels[diffuse_subgrid_index] == 0) {
+                  levels[diffuse_subgrid_index] = source_copy_level;
+                }
+              }
+            }
+
+            // Impose copy restrictions 
+            {
+              uint_fast8_t max_level = 0;
+              #ifdef HAVE_OPENMP
+              #pragma omp parallel for reduction(max : max_level) schedule(static)
+              #endif
+              for (size_t i = 0; i < levelsize; ++i) {
+                max_level = std::max(max_level, levels[i]);
+              }
+
+              size_t ngbs[6];
+              while (max_level > 0) {
+                for (size_t i = 0; i < levelsize; ++i) {
+                  if (levels[i] == max_level) {
+                    const uint_fast8_t numngbs =
+                        grid_creator->get_neighbours(i, ngbs);
+                    for (uint_fast8_t ingb = 0; ingb < numngbs; ++ingb) {
+                      const size_t ngbi = ngbs[ingb];
+                      if (levels[ngbi] < levels[i] - 1) {
+                        levels[ngbi] = levels[i] - 1;
+                      }
+                    }
+                  }
+                }
+                --max_level;
+              }
+            }
+
+            grid_creator->update_copies(levels);
+
+            {
+              const size_t num_actual = grid_creator->number_of_actual_subgrids();
+              start_parallel_timing_block();
+              #ifdef HAVE_OPENMP
+              #pragma omp parallel for schedule(dynamic, 4)
+              #endif
+              for (size_t this_igrid = 0; this_igrid < num_actual; ++this_igrid) {
+                HydroDensitySubGrid &subgrid =
+                    *grid_creator->get_subgrid(this_igrid);
+                for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
+                  subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
+                }
+              }
+              stop_parallel_timing_block();
+            }
+
+            grid_creator->update_copy_properties();
+
+
             const double td = omp_get_wtime();
             std::cout << "diffuse updated (" << (td-t0) << " s)." << std::endl;
 
@@ -3293,12 +3440,18 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
           Scheduler scheduler(*tasks, queues, *shared_queue);
 
-            
+          const uint_fast32_t num_stars =
+              (sourcedistribution != nullptr)
+                  ? static_cast< uint_fast32_t >(sourcedistribution->get_number_of_sources())
+                  : 0;
+          const uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(
+              num_thread,
+              std::max< uint_fast32_t >(24, 8 * num_stars));
 
             start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared) num_threads(mcrt_threads)
+#endif
             {
               // thread initialisation
               const int_fast8_t thread_id = get_thread_index();
@@ -3402,8 +3555,11 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                   global_run_flag.set(false);
                 } else {
                   current_index = schedule_task(false);
-                  if (current_index == NO_TASK &&
-                      active_photon_tasks.value() == 0 &&
+                  if (current_index == NO_TASK)
+                    #if defined(__x86_64__) || defined(_M_X64)
+                      _mm_pause();
+                    #endif
+                    if (active_photon_tasks.value() == 0 &&
                       !recovery_requested.value()) {
                     const uint_fast64_t stall_count =
                         stalled_polls.pre_increment();
@@ -3625,398 +3781,388 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         const double t0 = omp_get_wtime();
         std::cout<<"Starting radiation transfer at time = " << t0 << std::endl;
 
-          {
-            AtomicValue< size_t > igrid(0);
-            start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
-            while (igrid.value() < grid_creator->number_of_original_subgrids()) {
-              const size_t this_igrid = igrid.post_increment();
-              if (this_igrid < grid_creator->number_of_original_subgrids()) {
-                HydroDensitySubGrid &subgrid =
-                    *grid_creator->get_subgrid(this_igrid);
+      {
+          AtomicValue< size_t > igrid(0);
+          start_parallel_timing_block();
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared)
+#endif
+          while (igrid.value() < grid_creator->number_of_original_subgrids()) {
+            const size_t this_igrid = igrid.post_increment();
+            if (this_igrid < grid_creator->number_of_original_subgrids()) {
+              HydroDensitySubGrid &subgrid =
+                  *grid_creator->get_subgrid(this_igrid);
 
-                
-                  for (auto cellit = subgrid.begin(); cellit != subgrid.end();
-                    ++cellit) {
-                    if (_throttle_ion_state || _time_dependent_ionization) {
-                      cellit.get_ionization_variables().copy_previous_fractions();
-                    } else {
-                      cellit.get_ionization_variables().set_prev_ionic_fraction(ION_H_n,-1.);
-                    }
-                      
+                for (auto cellit = subgrid.begin(); cellit != subgrid.end();
+                  ++cellit) {
+                  if (_throttle_ion_state || _time_dependent_ionization) {
+                    cellit.get_ionization_variables().copy_previous_fractions();
+                  } else {
+                    cellit.get_ionization_variables().set_prev_ionic_fraction(ION_H_n,-1.);
                   }
-                  subgrid.update_ionization_variables(hydro,
-                                                    maximum_neutral_fraction); 
+                    
+                }
+              subgrid.update_ionization_variables(hydro,
+                                                  maximum_neutral_fraction); 
+            }
+          }
+          stop_parallel_timing_block();
+        }
 
+       DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > photon_source( 
+            numphoton, *sourcedistribution, *grid_creator);
+        {
+          AtomicValue< size_t > igrid(0);
+          start_parallel_timing_block();
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared)
+#endif
+          while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
+            const size_t this_igrid = igrid.post_increment();
+            if (this_igrid < grid_creator->number_of_actual_subgrids()) {
+              HydroDensitySubGrid &subgrid =
+                  *grid_creator->get_subgrid(this_igrid);
+              for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
+                subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
               }
             }
-            stop_parallel_timing_block();
+          }
+          stop_parallel_timing_block();
+        }
+
+        const double total_system_luminosity = sourcedistribution->get_total_luminosity();
+
+
+        for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
+
+          if (log) {
+            log->write_status("Starting loop ", iloop, ".");
           }
 
-          
+          worktimer.start();
 
-          const double total_system_luminosity = stellar_luminosity;
-
-          size_t stellar_packets = numphoton;
-
-          // DISTRIBUTE STELLAR PHOTON SOURCES
-
-          DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > stellar_photon_source( 
-              stellar_packets, *sourcedistribution, *grid_creator);
-
-        
+          // reset mean intensity counters
           {
             AtomicValue< size_t > igrid(0);
             start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared)
+#endif
             while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
               const size_t this_igrid = igrid.post_increment();
               if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                HydroDensitySubGrid &subgrid =
-                    *grid_creator->get_subgrid(this_igrid);
-                for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
-                  subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
-                }
+                auto gridit = grid_creator->get_subgrid(this_igrid);
+                (*gridit).reset_intensities();
               }
             }
             stop_parallel_timing_block();
           }
 
+          // update copies
+          grid_creator->update_copy_properties();
 
-          for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
+          // reset the photon source information
+          photon_source.reset();
 
-            if (log) {
-              log->write_status("Starting loop ", iloop, ".");
-            }
+          // Count all photon tasks from creation until completion. This lets
+          // the scheduler distinguish real work from a stranded buffer or a
+          // permanently locked dependency at the end of an iteration.
+          AtomicValue< uint_fast64_t > pending_photon_tasks(0);
 
-            worktimer.start();
-
-            // reset mean intensity counters
-            {
-              AtomicValue< size_t > igrid(0);
-              start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  auto gridit = grid_creator->get_subgrid(this_igrid);
-                  (*gridit).reset_intensities();
-                }
-              }
-              stop_parallel_timing_block();
-            }
-
-            // update copies
-            grid_creator->update_copy_properties();
-
-            // reset the photon source information
-            stellar_photon_source.reset();
-
-            // Count all photon tasks from creation until completion. This lets
-            // the scheduler distinguish real work from a stranded buffer or a
-            // permanently locked dependency at the end of an iteration.
-            AtomicValue< uint_fast64_t > pending_photon_tasks(0);
-
-            // reset the diffuse field variables
-            if (reemission_handler != nullptr) {
-              AtomicValue< size_t > igrid(0);
-              start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  auto gridit = grid_creator->get_subgrid(this_igrid);
-                  for (auto cellit = (*gridit).begin(); cellit != (*gridit).end();
-                      ++cellit) {
-                    IonizationVariables &vars = cellit.get_ionization_variables();
-                    reemission_handler->set_reemission_probabilities(vars);
-                  }
-                }
-              }
-              stop_parallel_timing_block();
-            }
-
-          // PROCESS & DISPATCH STELLAR SOURCE PHOTONS
-
-            size_t number_of_stellar_photons_done = 0;
-            while (number_of_stellar_photons_done < stellar_packets) {
-              for (size_t isrc = 0; isrc < stellar_photon_source.get_number_of_sources();
-                  ++isrc) {
-
-                const size_t number_of_photons_this_batch =
-                    stellar_photon_source.get_photon_batch(isrc, PHOTONBUFFER_SIZE);
-                if (number_of_photons_this_batch > 0) {
-                  const size_t new_task = tasks->get_free_element();
-                  (*tasks)[new_task].set_type(TASKTYPE_SOURCE_DISCRETE_PHOTON);
-                  (*tasks)[new_task].set_subgrid(isrc);
-                  (*tasks)[new_task].set_buffer(number_of_photons_this_batch);
-                  pending_photon_tasks.pre_increment();
-                  shared_queue->add_task(new_task);
-                  number_of_stellar_photons_done += number_of_photons_this_batch;
+          // reset the diffuse field variables
+          if (reemission_handler != nullptr) {
+            AtomicValue< size_t > igrid(0);
+            start_parallel_timing_block();
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared)
+#endif
+            while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
+              const size_t this_igrid = igrid.post_increment();
+              if (this_igrid < grid_creator->number_of_actual_subgrids()) {
+                auto gridit = grid_creator->get_subgrid(this_igrid);
+                for (auto cellit = (*gridit).begin(); cellit != (*gridit).end();
+                     ++cellit) {
+                  IonizationVariables &vars = cellit.get_ionization_variables();
+                  reemission_handler->set_reemission_probabilities(vars);
                 }
               }
             }
-            cmac_assert(number_of_stellar_photons_done == stellar_packets);
+            stop_parallel_timing_block();
+          }
+          size_t number_of_photons_done = 0;
+          while (number_of_photons_done < numphoton) {
+            for (size_t isrc = 0; isrc < photon_source.get_number_of_sources();
+                 ++isrc) {
 
-        
+              const size_t number_of_photons_this_batch =
+                  photon_source.get_photon_batch(isrc, PHOTONBUFFER_SIZE);
+              if (number_of_photons_this_batch > 0) {
+                const size_t new_task = tasks->get_free_element();
+                (*tasks)[new_task].set_type(TASKTYPE_SOURCE_DISCRETE_PHOTON);
+                (*tasks)[new_task].set_subgrid(isrc);
+                (*tasks)[new_task].set_buffer(number_of_photons_this_batch);
+                pending_photon_tasks.pre_increment();
+                shared_queue->add_task(new_task);
+                number_of_photons_done += number_of_photons_this_batch;
+              }
+            }
+          }
+          cmac_assert(number_of_photons_done == numphoton);
 
-            AtomicValue< bool > global_run_flag(true);
-            AtomicValue< uint_fast64_t > num_photon_done(0);
-            AtomicValue< uint_fast32_t > active_photon_tasks(0);
-            AtomicValue< uint_fast32_t > scheduler_calls(0);
-            AtomicValue< uint_fast64_t > stalled_polls(0);
-            AtomicValue< bool > recovery_requested(false);
-            AtomicValue< bool > recovery_lock(false);
-            AtomicValue< uint_fast32_t > dependency_recoveries(0);
-            const uint_fast64_t stalled_poll_limit =
-                1000000 * static_cast< uint_fast64_t >(num_thread);
-
-
-            // create task contexts
-          TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
+          AtomicValue< bool > global_run_flag(true);
+          AtomicValue< uint_fast64_t > num_photon_done(0);
+          AtomicValue< uint_fast32_t > active_photon_tasks(0);
+          AtomicValue< uint_fast32_t > scheduler_calls(0);
+          AtomicValue< uint_fast64_t > stalled_polls(0);
+          AtomicValue< bool > recovery_requested(false);
+          AtomicValue< bool > recovery_lock(false);
+          AtomicValue< uint_fast32_t > dependency_recoveries(0);
+          const uint_fast64_t stalled_poll_limit =
+              1000000 * static_cast< uint_fast64_t >(num_thread);
 
           PhotonPacketStatistics *active_statistics = (iloop == nloop - 1) ? statistics : nullptr;
 
-          // STELLAR PHOTON LAUNCH
-            task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
-                new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    stellar_photon_source, *buffers, random_generators, 1., *spectrum,
+          // create task contexts
+         TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
+          task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
+              new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                  photon_source, *buffers, random_generators, 1., *spectrum,
+                  abundances, *cross_sections, *grid_creator, *tasks,
+                   *sourcedistribution, active_statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
+
+
+          if (reemission_handler) {
+            task_contexts[TASKTYPE_PHOTON_REEMIT] =
+                new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                    *buffers, random_generators, *reemission_handler,
                     abundances, *cross_sections, *grid_creator, *tasks,
-                    *sourcedistribution, active_statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
+                    num_photon_done, active_statistics); // mgb 22.09.2026 - add statistics
+          }
 
-            if (reemission_handler) {
-              task_contexts[TASKTYPE_PHOTON_REEMIT] =
-                  new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                      *buffers, random_generators, *reemission_handler,
-                      abundances, *cross_sections, *grid_creator, *tasks,
-                      num_photon_done, active_statistics); // mgb 22.09.2026 - add statistics
-            }
+          task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
+              new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                  *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
+                  reemission_handler != nullptr, _max_photon_distance);
 
-              const bool do_reemission =
-                reemission_handler != nullptr && !_time_dependent_diffuse_field_flag;
-            task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
-                new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                    *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
-                  do_reemission, _max_photon_distance);
+          PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
+              *buffers, *grid_creator, *tasks, queues, *shared_queue,
+              &pending_photon_tasks);
 
-            PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
-                *buffers, *grid_creator, *tasks, queues, *shared_queue,
-                &pending_photon_tasks);
 
-            Scheduler scheduler(*tasks, queues, *shared_queue);
+          Scheduler scheduler(*tasks, queues, *shared_queue);
 
-            
+          const uint_fast32_t num_stars =
+              (sourcedistribution != nullptr)
+                  ? static_cast< uint_fast32_t >(sourcedistribution->get_number_of_sources())
+                  : 0;
+          const uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(
+              num_thread,
+              std::max< uint_fast32_t >(24, 8 * num_stars));
 
             start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
+#ifdef HAVE_OPENMP
+#pragma omp parallel default(shared) num_threads(mcrt_threads)
+#endif
             {
-              // thread initialisation
-              const int_fast8_t thread_id = get_thread_index();
-              ThreadContext *thread_contexts[TASKTYPE_NUMBER] = {nullptr};
-              for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
-                if (task_contexts[itask]) {
-                  thread_contexts[itask] =
-                      task_contexts[itask]->get_thread_context();
-                }
+            // thread initialisation
+            const int_fast8_t thread_id = get_thread_index();
+            ThreadContext *thread_contexts[TASKTYPE_NUMBER] = {nullptr};
+            for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
+              if (task_contexts[itask]) {
+                thread_contexts[itask] =
+                    task_contexts[itask]->get_thread_context();
+              }
+            }
+
+            // Do not enter the scheduler while a stalled iteration is being
+            // inspected. A task returned here is counted as active before the
+            // scheduler call is published as complete, closing the small gap
+            // between removing a task from a queue and executing it.
+            const auto schedule_task = [&](const bool launch_partial) {
+              if (recovery_requested.value()) {
+                return static_cast< uint_fast32_t >(NO_TASK);
+              }
+              scheduler_calls.pre_increment();
+              if (recovery_requested.value()) {
+                scheduler_calls.pre_decrement();
+                return static_cast< uint_fast32_t >(NO_TASK);
+              }
+              if (launch_partial) {
+                premature_launch.execute();
+              }
+              const uint_fast32_t task_index = scheduler.get_task(thread_id);
+              if (task_index != NO_TASK) {
+                active_photon_tasks.pre_increment();
+              }
+              scheduler_calls.pre_decrement();
+              return task_index;
+            };
+
+            uint_fast32_t current_index = schedule_task(false);
+            while (global_run_flag.value()) {
+
+              if (current_index == NO_TASK) {
+                current_index = schedule_task(true);
               }
 
-              // Do not enter the scheduler while a stalled iteration is being
-              // inspected. A task returned here is counted as active before the
-              // scheduler call is published as complete, closing the small gap
-              // between removing a task from a queue and executing it.
-              const auto schedule_task = [&](const bool launch_partial) {
-                if (recovery_requested.value()) {
-                  return static_cast< uint_fast32_t >(NO_TASK);
-                }
-                scheduler_calls.pre_increment();
-                if (recovery_requested.value()) {
-                  scheduler_calls.pre_decrement();
-                  return static_cast< uint_fast32_t >(NO_TASK);
-                }
-                if (launch_partial) {
-                  premature_launch.execute();
-                }
-                const uint_fast32_t task_index = scheduler.get_task(thread_id);
-                if (task_index != NO_TASK) {
-                  active_photon_tasks.pre_increment();
-                }
-                scheduler_calls.pre_decrement();
-                return task_index;
-              };
+              while (current_index != NO_TASK) {
 
-              uint_fast32_t current_index = schedule_task(false);
-              while (global_run_flag.value()) {
+                // execute task
+                uint_fast32_t num_tasks_to_add = 0;
+                uint_fast32_t tasks_to_add[TaskContext::MAX_CREATED_TASKS];
+                int_fast32_t queues_to_add[TaskContext::MAX_CREATED_TASKS];
 
-                if (current_index == NO_TASK) {
-                  current_index = schedule_task(true);
+                Task &task = (*tasks)[current_index];
+                uint_fast64_t task_start, task_stop;
+                cpucycle_tick(task_start);
+
+                task.start(thread_id);
+
+                num_tasks_to_add = task_contexts[task.get_type()]->execute(
+                    thread_id, thread_contexts[task.get_type()], tasks_to_add,
+                    queues_to_add, task);
+
+                // Account for extra successors before making them visible.
+                // The current task already supplies the count for the common
+                // one-successor case.
+                if (num_tasks_to_add > 1) {
+                  pending_photon_tasks.pre_add(num_tasks_to_add - 1);
                 }
 
-                while (current_index != NO_TASK) {
+                // log the end time of the task
+                task.stop();
 
-                  // execute task
-                  uint_fast32_t num_tasks_to_add = 0;
-                  uint_fast32_t tasks_to_add[TaskContext::MAX_CREATED_TASKS];
-                  int_fast32_t queues_to_add[TaskContext::MAX_CREATED_TASKS];
+                task.unlock_dependency();
 
-                  Task &task = (*tasks)[current_index];
-                  uint_fast64_t task_start, task_stop;
-                  cpucycle_tick(task_start);
+                cpucycle_tick(task_stop);
+                active_time[thread_id] += task_stop - task_start;
 
-                  task.start(thread_id);
+                if (task_plot_i >= task_plot_N) {
+                  tasks->free_element(current_index);
+                }
 
-                  num_tasks_to_add = task_contexts[task.get_type()]->execute(
-                      thread_id, thread_contexts[task.get_type()], tasks_to_add,
-                      queues_to_add, task);
-
-                  // Account for extra successors before making them visible.
-                  // The current task already supplies the count for the common
-                  // one-successor case.
-                  if (num_tasks_to_add > 1) {
-                    pending_photon_tasks.pre_add(num_tasks_to_add - 1);
+                for (uint_fast32_t itask = 0; itask < num_tasks_to_add;
+                     ++itask) {
+                  if (queues_to_add[itask] < 0) {
+                    // general queue
+                    shared_queue->add_task(tasks_to_add[itask]);
+                  } else {
+                    queues[queues_to_add[itask]]->add_task(tasks_to_add[itask]);
                   }
-
-                  // log the end time of the task
-                  task.stop();
-
-                  task.unlock_dependency();
-
-                  cpucycle_tick(task_stop);
-                  active_time[thread_id] += task_stop - task_start;
-
-                  if (task_plot_i >= task_plot_N) {
-                    tasks->free_element(current_index);
-                  }
-
-                  for (uint_fast32_t itask = 0; itask < num_tasks_to_add;
-                      ++itask) {
-                    if (queues_to_add[itask] < 0) {
-                      // general queue
-                      shared_queue->add_task(tasks_to_add[itask]);
-                    } else {
-                      queues[queues_to_add[itask]]->add_task(tasks_to_add[itask]);
-                    }
-                  }
-
-                  // With no successor, retire the current pending-task count.
-                  if (num_tasks_to_add == 0) {
-                    pending_photon_tasks.pre_decrement();
-                  }
-                  active_photon_tasks.pre_decrement();
-                  stalled_polls.set(0);
-                  current_index = schedule_task(false);
                 }
 
-                if (buffers->is_empty() &&
-                    num_photon_done.value() == numphoton &&
-                    pending_photon_tasks.value() == 0) {
-                  global_run_flag.set(false);
-                } else {
-                  current_index = schedule_task(false);
-                  if (current_index == NO_TASK &&
-                      active_photon_tasks.value() == 0 &&
+                // With no successor, retire the current pending-task count.
+                if (num_tasks_to_add == 0) {
+                  pending_photon_tasks.pre_decrement();
+                }
+                active_photon_tasks.pre_decrement();
+                stalled_polls.set(0);
+                current_index = schedule_task(false);
+              }
+
+              if (buffers->is_empty() &&
+                  num_photon_done.value() == numphoton &&
+                  pending_photon_tasks.value() == 0) {
+                global_run_flag.set(false);
+              } else {
+                current_index = schedule_task(false);
+                if (current_index == NO_TASK)
+                    #if defined(__x86_64__) || defined(_M_X64)
+                      _mm_pause();
+                    #endif
+                    if (active_photon_tasks.value() == 0 &&
                       !recovery_requested.value()) {
                     const uint_fast64_t stall_count =
                         stalled_polls.pre_increment();
+                  // A transient gap between scheduler calls is normal. Only
+                  // inspect the global state after sustained zero progress.
+                  if (stall_count >= stalled_poll_limit &&
+                      recovery_lock.lock()) {
+                    recovery_requested.set(true);
+                    while (scheduler_calls.value() > 0 ||
+                           active_photon_tasks.value() > 0) {
+                    }
 
-                    // A transient gap between scheduler calls is normal. Only
-                    // inspect the global state after sustained zero progress.
-                    if (stall_count >= stalled_poll_limit &&
-                        recovery_lock.lock()) {
-                      recovery_requested.set(true);
-                      while (scheduler_calls.value() > 0 ||
-                            active_photon_tasks.value() > 0) {
-                      }
-
-                      // A task may have completed while recovery was being
-                      // requested. In that case progress is healthy: resume
-                      // scheduling without touching any dependency.
-                      if (stalled_polls.value() < stalled_poll_limit) {
-                        recovery_requested.set(false);
-                        recovery_lock.unlock();
-                        continue;
-                      }
-
-                      size_t queued_tasks = shared_queue->size();
-                      for (size_t iqueue = 0; iqueue < queues.size(); ++iqueue) {
-                        queued_tasks += queues[iqueue]->size();
-                      }
-                      const size_t active_buffers =
-                          buffers->get_number_of_active_buffers();
-                      const uint_fast64_t pending_tasks =
-                          pending_photon_tasks.value();
-                      const uint_fast64_t photons_done = num_photon_done.value();
-
-                      bool recovered = false;
-                      if (pending_tasks == 0 && active_buffers > 0) {
-                        // Normal partial buffers are recoverable: detach the
-                        // largest one and turn it into a traversal task.
-                        recovered = premature_launch.execute();
-                        if (recovered) {
-                          cmac_warning(
-                              "Recovered a stalled photon iteration %" PRIuFAST32
-                              " by launching a partial photon buffer "
-                              "(photons=%" PRIuFAST64 "/%" PRIuFAST64
-                              ", buffers=%zu).",
-                              iloop, photons_done, numphoton, active_buffers);
-                        }
-                      } else if (pending_tasks > 0 && queued_tasks > 0 &&
-                                dependency_recoveries.value() == 0) {
-                        // With every worker and scheduler call stopped, no grid
-                        // dependency can legitimately remain locked. Clear a
-                        // stale lock once and retry the queued work.
-                        for (auto gridit = grid_creator->begin();
-                            gridit != grid_creator->all_end(); ++gridit) {
-                          (*gridit).get_dependency()->unlock();
-                        }
-                        dependency_recoveries.pre_increment();
-                        recovered = true;
-                        cmac_warning(
-                            "Recovered stalled photon iteration %" PRIuFAST32
-                            " by releasing stale subgrid dependency locks once "
-                            "(photons=%" PRIuFAST64 "/%" PRIuFAST64
-                            ", buffers=%zu, pending tasks=%" PRIuFAST64
-                            ", queued tasks=%zu).",
-                            iloop, photons_done, numphoton, active_buffers,
-                            pending_tasks, queued_tasks);
-                      }
-
-                      if (!recovered) {
-                        cmac_error(
-                            "Photon iteration %" PRIuFAST32
-                            " cannot make progress: all "
-                            "workers are idle, photons=%" PRIuFAST64
-                            "/%" PRIuFAST64 ", buffers=%zu, pending tasks=%"
-                            PRIuFAST64 ", queued tasks=%zu, dependency "
-                            "recoveries=%" PRIuFAST32 ". No safe recovery is "
-                            "available; aborting instead of spinning forever.",
-                            iloop, photons_done, numphoton, active_buffers,
-                            pending_tasks, queued_tasks,
-                            dependency_recoveries.value());
-                      }
-
-                      stalled_polls.set(0);
+                    // A task may have completed while recovery was being
+                    // requested. In that case progress is healthy: resume
+                    // scheduling without touching any dependency.
+                    if (stalled_polls.value() < stalled_poll_limit) {
                       recovery_requested.set(false);
                       recovery_lock.unlock();
+                      continue;
                     }
+
+                    size_t queued_tasks = shared_queue->size();
+                    for (size_t iqueue = 0; iqueue < queues.size(); ++iqueue) {
+                      queued_tasks += queues[iqueue]->size();
+                    }
+                    const size_t active_buffers =
+                        buffers->get_number_of_active_buffers();
+                    const uint_fast64_t pending_tasks =
+                        pending_photon_tasks.value();
+                    const uint_fast64_t photons_done = num_photon_done.value();
+
+                    bool recovered = false;
+                    if (pending_tasks == 0 && active_buffers > 0) {
+                      // Normal partial buffers are recoverable: detach the
+                      // largest one and turn it into a traversal task.
+                      recovered = premature_launch.execute();
+                      if (recovered) {
+                        cmac_warning(
+                            "Recovered a stalled photon iteration %" PRIuFAST32
+                            " by launching a partial photon buffer "
+                            "(photons=%" PRIuFAST64 "/%" PRIuFAST64
+                            ", buffers=%zu).",
+                            iloop, photons_done, numphoton, active_buffers);
+                      }
+                    } else if (pending_tasks > 0 && queued_tasks > 0 &&
+                               dependency_recoveries.value() == 0) {
+                      // With every worker and scheduler call stopped, no grid
+                      // dependency can legitimately remain locked. Clear a
+                      // stale lock once and retry the queued work.
+                      for (auto gridit = grid_creator->begin();
+                           gridit != grid_creator->all_end(); ++gridit) {
+                        (*gridit).get_dependency()->unlock();
+                      }
+                      dependency_recoveries.pre_increment();
+                      recovered = true;
+                      cmac_warning(
+                          "Recovered stalled photon iteration %" PRIuFAST32
+                          " by releasing stale subgrid dependency locks once "
+                          "(photons=%" PRIuFAST64 "/%" PRIuFAST64
+                          ", buffers=%zu, pending tasks=%" PRIuFAST64
+                          ", queued tasks=%zu).",
+                          iloop, photons_done, numphoton, active_buffers,
+                          pending_tasks, queued_tasks);
+                    }
+
+                    if (!recovered) {
+                      cmac_error(
+                          "Photon iteration %" PRIuFAST32
+                          " cannot make progress: all "
+                          "workers are idle, photons=%" PRIuFAST64
+                          "/%" PRIuFAST64 ", buffers=%zu, pending tasks=%"
+                          PRIuFAST64 ", queued tasks=%zu, dependency "
+                          "recoveries=%" PRIuFAST32 ". No safe recovery is "
+                          "available; aborting instead of spinning forever.",
+                          iloop, photons_done, numphoton, active_buffers,
+                          pending_tasks, queued_tasks,
+                          dependency_recoveries.value());
+                    }
+
+                    stalled_polls.set(0);
+                    recovery_requested.set(false);
+                    recovery_lock.unlock();
                   }
                 }
-              } // while(global_run_flag.value())
-
-              for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
-                delete thread_contexts[itask];
               }
-            } // parallel region
-            stop_parallel_timing_block();
+            } // while(global_run_flag.value())
+
+            for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
+              delete thread_contexts[itask];
+            }
+          } // parallel region
+          stop_parallel_timing_block();
 
             buffers->reset();
 
@@ -4815,7 +4961,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                         1. / cellit.get_volume(), nH2 * cellit.get_volume(),
                         actual_timestep, radiative_cooling, hydro,
                           _cooling_temp_floor,_gamma-1.,line_cooling_data,
-                          line_cooling_table.get(), collisional_rates, abundances,
+                          line_cooling_table.get(), collisional_rates, chianti_excitation_data,
+                          abundances,
                           use_cool_tables, _do_FUV_heating, _attenuate_FUV_heating, fuv_cell_field_strength, _diffuse_field_present, j_weight, _include_shock_diffuse_photons);
 
 

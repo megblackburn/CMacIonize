@@ -82,6 +82,8 @@ private:
   std::vector< AtomicValue< uint32_t > > _outgoing_spectrum;
   std::array< std::vector< AtomicValue< uint32_t > >, PHOTONTYPE_NUMBER >
       _outgoing_spectra_by_type;
+  std::array< std::vector< AtomicValue< uint32_t > >, PHOTONTYPE_NUMBER >
+      _ingoing_spectra_by_type;
 
   const double min_frequency = 3.289e15;
   const double max_frequency = (284./13.6) * min_frequency;
@@ -106,6 +108,7 @@ private:
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_escaped_ionizing_by_type;
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_escaped_nonionizing_by_type;
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_outgoing_spectra_by_type;
+  std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_ingoing_spectra_by_type;
 
   // Per-thread buffers for lock-free recording during photon traversal
   std::vector< std::vector< EscapedPhotonRecord > > _thread_escaped_catalogue;
@@ -144,6 +147,8 @@ public:
       _history_ingoing_spectra.push_back(_ingoing_spectrum[i].value());
       _history_outgoing_spectra.push_back(_outgoing_spectrum[i].value());
       for (size_t t = 0; t < NUM_ACTIVE_CHANNELS; ++t) {
+        _history_ingoing_spectra_by_type[t].push_back(
+            _ingoing_spectra_by_type[t][i].value());
         _history_outgoing_spectra_by_type[t].push_back(
             _outgoing_spectra_by_type[t][i].value());
       }
@@ -154,6 +159,7 @@ public:
     // Reset per-step atomic counters (leave _thread_escaped_catalogue intact until snapshot write)
     reset_counters();
   }
+
 
 
   /**
@@ -169,6 +175,16 @@ public:
         _ingoing_spectrum(numbins),
         _outgoing_spectrum(numbins),
         _outgoing_spectra_by_type{{
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins)
+        }}, _ingoing_spectra_by_type{{
             std::vector< AtomicValue< uint32_t > >(numbins),
             std::vector< AtomicValue< uint32_t > >(numbins),
             std::vector< AtomicValue< uint32_t > >(numbins),
@@ -228,6 +244,10 @@ public:
       uint_fast32_t bin_index = static_cast<uint_fast32_t>((photon_energy - min_frequency) / _bin_width);
       // Increment the count in the corresponding bin
       _ingoing_spectrum[bin_index].pre_increment();
+      const size_t t = static_cast<size_t>(packet.get_type());
+      if (t < PHOTONTYPE_NUMBER) {
+        _ingoing_spectra_by_type[t][bin_index].pre_increment();
+      }
     }
   }
 
@@ -362,6 +382,7 @@ public:
       _num_escape_nonionizing_by_type[t].set(0);
       for (uint_fast32_t i = 0; i < numbins; ++i) {
         _outgoing_spectra_by_type[t][i].set(0);
+        _ingoing_spectra_by_type[t][i].set(0);
       }
     }
 
@@ -471,6 +492,7 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
         _history_outgoing_spectra.push_back(0);
         for (size_t t = 0; t < NUM_ACTIVE_CHANNELS; ++t) {
           _history_outgoing_spectra_by_type[t].push_back(0);
+          _history_ingoing_spectra_by_type[t].push_back(0);
         }
       }
     }
@@ -502,6 +524,8 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
           photon_stats, "HistoryEscapedNonIonizing_" + channel_names[t], _history_escaped_nonionizing_by_type[t]);
       HDF5Tools::write_dataset< uint32_t >(
           photon_stats, "HistoryOutgoingSpectrum_" + channel_names[t], _history_outgoing_spectra_by_type[t]);
+      HDF5Tools::write_dataset< uint32_t >(
+          photon_stats, "HistoryIngoingSpectrum_" + channel_names[t], _history_ingoing_spectra_by_type[t]);
     }
 
     HDF5Tools::close_group(photon_stats);
@@ -568,6 +592,7 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
       _history_escaped_ionizing_by_type[t].clear();
       _history_escaped_nonionizing_by_type[t].clear();
       _history_outgoing_spectra_by_type[t].clear();
+      _history_ingoing_spectra_by_type[t].clear();
     }
 
     _snap_esc_source_index.clear();

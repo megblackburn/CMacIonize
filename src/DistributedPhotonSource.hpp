@@ -185,23 +185,19 @@ public:
                           CombinedDiffuseSources &distribution,
                           _creator_type &grid_creator) {
 
-    size_t number_done = 0;
-    std::vector< size_t > overhead;
-    std::vector< double > overhead_weights;
-
     const photonsourcenumber_t number_of_sources =
         distribution.get_number_of_diffuse_sources();
+
     double active_weight = 0.;
     size_t number_of_active_sources = 0;
 
+    #ifdef HAVE_OPENMP
+    #pragma omp parallel for reduction(+ : active_weight, number_of_active_sources) schedule(static) if(number_of_sources > 10000)
+    #endif
     for (photonsourcenumber_t isource = 0; isource < number_of_sources;
          ++isource) {
-      if (grid_creator.contains(distribution.get_diffuse_position(isource))) {
-        const double weight = distribution.get_diffuse_weight(isource);
-        if (!std::isfinite(weight) || weight < 0.) {
-          cmac_error("Invalid combined diffuse source weight for source %zu: %g.",
-                     static_cast< size_t >(isource), weight);
-        }
+      const double weight = distribution.get_diffuse_weight(isource);
+      if (weight > 0. && std::isfinite(weight)) {
         active_weight += weight;
         ++number_of_active_sources;
       }
@@ -216,105 +212,103 @@ public:
                  number_of_photons, number_of_active_sources, active_weight);
     }
 
-    for (photonsourcenumber_t isource = 0; isource < number_of_sources;
-         ++isource) {
-      const CoordinateVector<> position =
-          distribution.get_diffuse_position(isource);
-      if (!grid_creator.contains(position)) {
-        continue;
-      }
-      typename DensitySubGridCreator< _subgrid_type_ >::iterator first_cell =
-          grid_creator.get_subgrid(position);
-
-      std::vector< size_t > subgrids(1, first_cell.get_index());
-      std::pair< typename _creator_type::iterator,
-                 typename _creator_type::iterator >
-          copies = first_cell.get_copies();
-      if (copies.first != grid_creator.all_end()) {
-        for (auto it = copies.first; it != copies.second; ++it) {
-          subgrids.push_back(it.get_index());
-        }
-      }
-
-      const double exact_this_source =
-          static_cast< double >(number_of_photons) *
-          distribution.get_diffuse_weight(isource) / active_weight;
-      const size_t number_this_source =
-          static_cast< size_t >(exact_this_source);
-      const double remainder_weight =
-          std::max(0.0, exact_this_source - static_cast< double >(number_this_source));
-
-      const size_t number_per_copy = number_this_source / subgrids.size();
-      const size_t breakpoint = number_this_source % subgrids.size();
-      const size_t old_size = _subgrids.size();
-
-      for (size_t i = 0; i < subgrids.size(); ++i) {
-        _subgrids.push_back(subgrids[i]);
-        _positions.push_back(position);
-        _original_indexes.push_back(isource);
-        _total_number_of_photons.push_back(number_per_copy);
-        if (i < breakpoint) {
-          ++_total_number_of_photons.back();
-        }
-        _number_done.push_back(0);
-      }
-
-      overhead.push_back(old_size + breakpoint);
-      overhead_weights.push_back(remainder_weight);
-      number_done += number_this_source;
-    }
-
-    if (overhead.empty()) {
-      if (number_of_photons > 0) {
-        cmac_error("No distributed combined diffuse photon sources were created "
-                   "for %zu requested photon packets. Aborting instead of "
-                   "spinning forever.",
-                   number_of_photons);
-      }
+    if (number_of_photons == 0 || number_of_active_sources == 0) {
       _locks = new std::vector< ThreadLock >();
       return;
     }
 
-    const size_t num_overhead = number_of_photons - number_done;
-    if (num_overhead > 0) {
-      // Build cumulative distribution over fractional remainders so leftover
-      // packets are assigned proportionally to each cell's fractional weight
-      std::vector< double > cdf(overhead_weights.size(), 0.0);
-      double cdf_sum = 0.0;
-      for (size_t i = 0; i < overhead_weights.size(); ++i) {
-        cdf_sum += overhead_weights[i];
-        cdf[i] = cdf_sum;
+    // Pre-cache copy indices once per original subgrid
+    const size_t n_orig_subgrids = grid_creator.number_of_original_subgrids();
+    std::vector< std::vector< size_t > > cached_subgrid_copies(n_orig_subgrids);
+    for (size_t igrid = 0; igrid < n_orig_subgrids; ++igrid) {
+      auto first_cell = grid_creator.get_subgrid(igrid);
+      cached_subgrid_copies[igrid].push_back(igrid);
+      auto copies = first_cell.get_copies();
+      if (copies.first != grid_creator.all_end()) {
+        for (auto it = copies.first; it != copies.second; ++it) {
+          cached_subgrid_copies[igrid].push_back(it.get_index());
+        }
       }
+    }
 
+    const size_t est_entries = std::min< size_t >(
+        number_of_photons + number_of_active_sources,
+        2 * number_of_active_sources);
+    _subgrids.reserve(est_entries);
+    _positions.reserve(est_entries);
+    _original_indexes.reserve(est_entries);
+    _total_number_of_photons.reserve(est_entries);
+    _number_done.reserve(est_entries);
+
+    std::vector< size_t > overhead;
+    std::vector< double > overhead_weights;
+    overhead.reserve(number_of_active_sources);
+    overhead_weights.reserve(number_of_active_sources);
+
+    size_t number_done = 0;
+    const double scale = static_cast< double >(number_of_photons) / active_weight;
+
+    for (photonsourcenumber_t isource = 0; isource < number_of_sources;
+         ++isource) {
+      const double weight = distribution.get_diffuse_weight(isource);
+      if (!(weight > 0.)) {
+        continue;
+      }
+      const CoordinateVector<> position =
+          distribution.get_diffuse_position(isource);
+      const size_t orig_igrid =
+          distribution.get_diffuse_subgrid_index(isource);
+      const std::vector< size_t > &subgrids = cached_subgrid_copies[orig_igrid];
+
+      const double exact_this_source = scale * weight;
+      const size_t number_this_source =
+          static_cast< size_t >(exact_this_source);
+      const double remainder =
+          exact_this_source - static_cast< double >(number_this_source);
+
+      const size_t n_copies = subgrids.size();
+      const size_t number_per_copy = number_this_source / n_copies;
+      const size_t breakpoint = number_this_source % n_copies;
+      const size_t old_size = _subgrids.size();
+
+      const size_t active_copies =
+          (number_per_copy > 0) ? n_copies : (breakpoint + 1);
+      for (size_t i = 0; i < active_copies && i < n_copies; ++i) {
+        _subgrids.push_back(subgrids[i]);
+        _positions.push_back(position);
+        _original_indexes.push_back(isource);
+        _total_number_of_photons.push_back(number_per_copy +
+                                           (i < breakpoint ? 1 : 0));
+        _number_done.push_back(0);
+      }
+      if (remainder > 0.0) {
+        overhead.push_back(old_size + std::min(breakpoint, n_copies - 1));
+        overhead_weights.push_back(remainder);
+      }
+      number_done += number_this_source;
+    }
+
+    const size_t num_overhead = number_of_photons - number_done;
+    if (num_overhead > 0 && !overhead.empty()) {
+      std::vector< double > cdf(overhead_weights.size());
+      double total_rem = 0.0;
+      for (size_t i = 0; i < overhead_weights.size(); ++i) {
+        total_rem += overhead_weights[i];
+        cdf[i] = total_rem;
+      }
       RandomGenerator random_generator;
       for (size_t i = 0; i < num_overhead; ++i) {
-        size_t index = 0;
-        if (cdf_sum > 0.0) {
-          const double target =
-              random_generator.get_uniform_random_double() * cdf_sum;
-          auto it = std::lower_bound(cdf.begin(), cdf.end(), target);
-          index = std::min(static_cast< size_t >(std::distance(cdf.begin(), it)),
-                           overhead.size() - 1);
-        } else {
-          index = static_cast< size_t >(
-              random_generator.get_uniform_random_double() * overhead.size());
-        }
-        ++_total_number_of_photons[overhead[index]];
+        const double r =
+            random_generator.get_uniform_random_double() * total_rem;
+        const size_t idx = static_cast< size_t >(
+            std::lower_bound(cdf.begin(), cdf.end(), r) - cdf.begin());
+        ++_total_number_of_photons[overhead[std::min(idx, overhead.size() - 1)]];
       }
-    }
-
-    number_done = 0;
-    for (size_t i = 0; i < _subgrids.size(); ++i) {
-      number_done += _total_number_of_photons[i];
-    }
-    if (number_done != number_of_photons) {
-      cmac_error("Distributed combined diffuse photon-source allocation "
-                 "produced %zu packets, but %zu were requested.",
-                 number_done, number_of_photons);
     }
 
     _locks = new std::vector< ThreadLock >(_subgrids.size());
   }
+
 
 
   /**

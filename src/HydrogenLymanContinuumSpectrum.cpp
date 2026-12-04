@@ -40,18 +40,20 @@
 HydrogenLymanContinuumSpectrum::HydrogenLymanContinuumSpectrum(
     const CrossSections &cross_sections) {
 
+  const uint_fast32_t num_temp = 256;
+  const uint_fast32_t num_freq = HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ;
+
   // allocate memory for the data tables
-  _frequency.resize(HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ, 0.);
-  _temperature.resize(HYDROGENLYMANCONTINUUMSPECTRUM_NUMTEMP, 0.);
+  _frequency.resize(num_freq, 0.);
+  _temperature.resize(num_temp, 0.);
   _cumulative_distribution.resize(
-      HYDROGENLYMANCONTINUUMSPECTRUM_NUMTEMP,
-      std::vector< double >(HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ, 0.));
+      num_temp, std::vector< double >(num_freq, 0.));
 
   // some constants
   // 13.6 eV in Hz
   const double min_frequency = 3.289e15;
-  // 54.4 eV in Hz
-  const double max_frequency = 4. * min_frequency;
+  // 284.0 eV in Hz
+  const double max_frequency = (284.0 / 13.6) * min_frequency;
   // Planck constant (in J s)
   const double planck_constant =
       PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_PLANCK);
@@ -60,21 +62,21 @@ HydrogenLymanContinuumSpectrum::HydrogenLymanContinuumSpectrum(
       PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
 
   // set up the frequency bins
-  for (uint_fast32_t i = 0; i < HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ; ++i) {
+  for (uint_fast32_t i = 0; i < num_freq; ++i) {
     _frequency[i] =
-        min_frequency + i * (max_frequency - min_frequency) /
-                            (HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ - 1.);
+        min_frequency + i * (max_frequency - min_frequency) / (num_freq - 1.);
   }
 
   // set up the temperature bins and precompute the spectrum
-  for (uint_fast32_t iT = 0; iT < HYDROGENLYMANCONTINUUMSPECTRUM_NUMTEMP;
-       ++iT) {
+  // logarithmically spaced from 1,500 K to 10^8 K
+  const double log_T_min = std::log(1500.);
+  const double log_T_max = std::log(1.e8);
+  for (uint_fast32_t iT = 0; iT < num_temp; ++iT) {
     _cumulative_distribution[iT][0] = 0.;
-    _temperature[iT] =
-        1500. + (iT + 0.5) * 13500. / HYDROGENLYMANCONTINUUMSPECTRUM_NUMTEMP;
+    const double frac = (iT + 0.5) / static_cast< double >(num_temp);
+    _temperature[iT] = std::exp(log_T_min + frac * (log_T_max - log_T_min));
     // precompute the spectrum for this temperature
-    for (uint_fast32_t inu = 1; inu < HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ;
-         ++inu) {
+    for (uint_fast32_t inu = 1; inu < num_freq; ++inu) {
       // first do the lower edge of the frequency interval
       double xsecH =
           cross_sections.get_cross_section(ION_H_n, _frequency[inu - 1]);
@@ -100,23 +102,20 @@ HydrogenLymanContinuumSpectrum::HydrogenLymanContinuumSpectrum(
       // we convert the energy spectrum to a number spectrum by dividing by the
       // frequency
       _cumulative_distribution[iT][inu] =
-          0.5 * (jHIi1 / _frequency[inu] + jHIi2 / _frequency[inu - 1]) *
+          0.5 * (jHIi1 / _frequency[inu - 1] + jHIi2 / _frequency[inu]) *
           (_frequency[inu] - _frequency[inu - 1]);
     }
 
     // make cumulative
-    for (uint_fast32_t inu = 1; inu < HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ;
-         ++inu) {
+    for (uint_fast32_t inu = 1; inu < num_freq; ++inu) {
       _cumulative_distribution[iT][inu] =
           _cumulative_distribution[iT][inu - 1] +
           _cumulative_distribution[iT][inu];
     }
     // normalize
-    for (uint_fast32_t inu = 0; inu < HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ;
-         ++inu) {
+    for (uint_fast32_t inu = 0; inu < num_freq; ++inu) {
       _cumulative_distribution[iT][inu] /=
-          _cumulative_distribution[iT]
-                                  [HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ - 1];
+          _cumulative_distribution[iT][num_freq - 1];
     }
   }
 }
@@ -136,15 +135,22 @@ HydrogenLymanContinuumSpectrum::HydrogenLymanContinuumSpectrum(
 double HydrogenLymanContinuumSpectrum::get_random_frequency(
     RandomGenerator &random_generator, double temperature) const {
 
-  const uint_fast32_t iT = Utilities::locate(
-      temperature, _temperature.data(), HYDROGENLYMANCONTINUUMSPECTRUM_NUMTEMP);
+  const uint_fast32_t num_temp =
+      static_cast< uint_fast32_t >(_temperature.size());
+  const uint_fast32_t num_freq =
+      static_cast< uint_fast32_t >(_frequency.size());
+
+  // Clamp temperature to table bounds to prevent unphysical linear extrapolation
+  temperature = std::max(_temperature.front(),
+                         std::min(temperature, _temperature.back()));
+
+  const uint_fast32_t iT =
+      Utilities::locate(temperature, _temperature.data(), num_temp);
   const double x = random_generator.get_uniform_random_double();
   const uint_fast32_t inu1 =
-      Utilities::locate(x, _cumulative_distribution[iT].data(),
-                        HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ);
+      Utilities::locate(x, _cumulative_distribution[iT].data(), num_freq);
   const uint_fast32_t inu2 =
-      Utilities::locate(x, _cumulative_distribution[iT + 1].data(),
-                        HYDROGENLYMANCONTINUUMSPECTRUM_NUMFREQ);
+      Utilities::locate(x, _cumulative_distribution[iT + 1].data(), num_freq);
   const double frequency =
       _frequency[inu1] + (temperature - _temperature[iT]) *
                              (_frequency[inu2] - _frequency[inu1]) /

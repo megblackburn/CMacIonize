@@ -600,7 +600,7 @@ protected:
    * @param distance Distance travelled through the cell (in m).
    * @param photon Photon packet that travels through the cell.
    */
-  inline void update_intensity_counters(const int_fast32_t active_cell,
+     inline void update_intensity_counters(const int_fast32_t active_cell,
                                         const double distance,
                                         PhotonPacket &photon) {
     if (!std::isfinite(distance) || distance < 0. ||
@@ -617,7 +617,6 @@ protected:
       photon.add_distance_travelled(distance);
       return;
     }
-    
 
     const double E_phot    = photon.get_energy();
     const double E_ion_H   = 3.288e15;   // 13.60 eV in Hz
@@ -657,10 +656,7 @@ protected:
         dmean_He1_primary * E0_He1 + dmean_He2_primary * E0_He2;
 #endif
 
-    subgrid_cell_lock_lock(active_cell);
-
-    // Fast path: only evaluate Ricotti et al. (2002) secondary yields when E0_H >= 11 eV
-    // (E_phot >= 24.6 eV). Below 24.6 eV, secondary heating loss and ionizations are identically 0.
+    // Secondary ionizations & heating (Ricotti et al. 2002) for E0_H >= 11 eV (E_phot >= 24.6 eV)
     if (E0_H >= E_11eV) {
       const double x_H0 = std::max(0., _ionization_variables[active_cell].get_ionic_fraction(ION_H_n));
       const double x_Hp = std::max(0., 1. - x_H0);
@@ -680,7 +676,6 @@ protected:
 #endif
 
       if (xe < 0.9999) {
-        // Ricotti, Gnedin & Shull (2002, Appendix A, Eqs. A1-A6, Table 2)
         const double xe_02   = std::pow(xe, 0.2);
         const double xe_04   = xe_02 * xe_02;
         const double y1_HI   = 0.3908 * std::pow(1. - std::pow(xe, 0.4092), 1.7592);
@@ -769,24 +764,42 @@ protected:
       }
     }
 
-    for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
-      _ionization_variables[active_cell].increase_mean_intensity(
-          ion, dmean_intensity[ion]);
-    }
-    _ionization_variables[active_cell].increase_heating(HEATINGTERM_H, dheating_H);
-#ifdef HAS_HELIUM
-    _ionization_variables[active_cell].increase_heating(HEATINGTERM_He, dheating_He);
-#endif
-
     Tracker *tracker = _ionization_variables[active_cell].get_tracker();
-    if (tracker != nullptr) {
+    if (tracker == nullptr) {
+      for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
+        if (dmean_intensity[ion] > 0.) {
+          _ionization_variables[active_cell].increase_mean_intensity_atomic(
+              ion, dmean_intensity[ion]);
+        }
+      }
+      if (dheating_H > 0.) {
+        _ionization_variables[active_cell].increase_heating_atomic(
+            HEATINGTERM_H, dheating_H);
+      }
+#ifdef HAS_HELIUM
+      if (dheating_He > 0.) {
+        _ionization_variables[active_cell].increase_heating_atomic(
+            HEATINGTERM_He, dheating_He);
+      }
+#endif
+    } else {
+      subgrid_cell_lock_lock(active_cell);
+      for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
+        _ionization_variables[active_cell].increase_mean_intensity(
+            ion, dmean_intensity[ion]);
+      }
+      _ionization_variables[active_cell].increase_heating(HEATINGTERM_H, dheating_H);
+#ifdef HAS_HELIUM
+      _ionization_variables[active_cell].increase_heating(HEATINGTERM_He, dheating_He);
+#endif
       tracker->count_photon(photon, dmean_intensity);
+      subgrid_cell_lock_unlock(active_cell);
     }
-
-    subgrid_cell_lock_unlock(active_cell);
 
     photon.add_distance_travelled(distance);
   }
+
+
 
 public:
   /**

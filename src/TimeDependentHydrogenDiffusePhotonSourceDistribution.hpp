@@ -283,7 +283,6 @@ public:
 
       bool updated = false;
 
-
       _total_diffuse_luminosity = 0.0;
       _total_diffuse_photons = 0.0;
 
@@ -301,28 +300,44 @@ public:
       const size_t num_subgrids = grid_creator->number_of_original_subgrids();
       const double EPSILON_PHOTONS = 1e-5;
 
-      #pragma omp parallel
-      {
-        std::vector<double> local_lums;
-        std::vector<CoordinateVector<>> local_positions;
-        std::vector<size_t> local_subgrid_indices;
-        std::vector<double> local_photons;
-        std::vector<double> local_frequencies;
-        double local_total_luminosity = 0.0;
-        double local_total_photons = 0.0;
+      const int max_threads =
+#ifdef HAVE_OPENMP
+          omp_get_max_threads();
+#else
+          1;
+#endif
+      std::vector< std::vector< double > > all_lums(max_threads);
+      std::vector< std::vector< CoordinateVector<> > > all_positions(max_threads);
+      std::vector< std::vector< size_t > > all_subgrid_indices(max_threads);
+      std::vector< std::vector< double > > all_photons(max_threads);
+      std::vector< std::vector< double > > all_frequencies(max_threads);
+      std::vector< size_t > offsets(max_threads + 1, 0);
+      double total_lum_sum = 0.0;
+      double total_phot_sum = 0.0;
 
-        unsigned int thread_seed = 42 + omp_get_thread_num();
+      #pragma omp parallel reduction(+ : total_lum_sum, total_phot_sum)
+      {
+        const int tid =
+#ifdef HAVE_OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
+        std::vector< double > &local_lums = all_lums[tid];
+        std::vector< CoordinateVector<> > &local_positions = all_positions[tid];
+        std::vector< size_t > &local_subgrid_indices = all_subgrid_indices[tid];
+        std::vector< double > &local_photons = all_photons[tid];
+        std::vector< double > &local_frequencies = all_frequencies[tid];
+
+        unsigned int thread_seed = 42 + tid;
         RandomGenerator local_rng;
         local_rng.set_seed(thread_seed);
 
-
-        #pragma omp for schedule(dynamic, 1)
+        #pragma omp for schedule(dynamic, 4)
         for (size_t this_igrid = 0; this_igrid < num_subgrids; ++this_igrid) {
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
           
           for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
-
-          
 
             const double ionic_fraction_squared = it.get_ionization_variables().get_squared_ionized_fraction(ION_H_n); // (x_H+)^2
             if (ionic_fraction_squared <= 1.e-5) continue;
@@ -331,7 +346,7 @@ public:
             const double number_density = it.get_ionization_variables().get_number_density(); 
             const double number_density_squared = number_density * number_density;
 
-          /// Hydrogen: Hui & Gnedin (1997) Case A and Case B
+            /// Hydrogen: Hui & Gnedin (1997) Case A and Case B
             const double T_TR_H = 157807.0; // ionization threshold for H I in K
             const double lambda_H = 2.0 * T_TR_H / temperature;
             const double alphaA_H =
@@ -348,8 +363,6 @@ public:
             const double diffuse_photon_rate = ionic_fraction_squared * number_density_squared * alpha_1_H * cell_volume; 
             const double number_of_diffuse_photons = diffuse_photon_rate * delta_time;
 
-   
-
             if (number_of_diffuse_photons < EPSILON_PHOTONS) continue;
 
             const double photon_frequency = _HLyc_spectrum.get_random_frequency(local_rng, temperature);
@@ -360,22 +373,38 @@ public:
             local_subgrid_indices.push_back(this_igrid);
             local_photons.push_back(number_of_diffuse_photons);
             local_frequencies.push_back(photon_frequency);
-            local_total_luminosity += diffuse_photon_rate;
-            local_total_photons += number_of_diffuse_photons;
+            total_lum_sum += diffuse_photon_rate;
+            total_phot_sum += number_of_diffuse_photons;
           }
         }
 
-        #pragma omp critical
+        #pragma omp single
         {
-          _diffuse_source_luminosities.insert(_diffuse_source_luminosities.end(), local_lums.begin(), local_lums.end());
-          _diffuse_source_positions.insert(_diffuse_source_positions.end(), local_positions.begin(), local_positions.end());
-          _diffuse_source_subgrid_indices.insert(_diffuse_source_subgrid_indices.end(), local_subgrid_indices.begin(), local_subgrid_indices.end());
-          _diffuse_photons.insert(_diffuse_photons.end(), local_photons.begin(), local_photons.end());
-          _diffuse_source_frequencies.insert(_diffuse_source_frequencies.end(), local_frequencies.begin(), local_frequencies.end());
-          _total_diffuse_luminosity += local_total_luminosity;
-          _total_diffuse_photons += local_total_photons;
+          for (int t = 0; t < max_threads; ++t) {
+            offsets[t + 1] = offsets[t] + all_lums[t].size();
+          }
+          const size_t total_count = offsets[max_threads];
+          _diffuse_source_luminosities.resize(total_count);
+          _diffuse_source_positions.resize(total_count);
+          _diffuse_source_subgrid_indices.resize(total_count);
+          _diffuse_photons.resize(total_count);
+          _diffuse_source_frequencies.resize(total_count);
+        }
+
+        const size_t start = offsets[tid];
+        const size_t count = local_lums.size();
+        for (size_t k = 0; k < count; ++k) {
+          const size_t dst = start + k;
+          _diffuse_source_luminosities[dst] = local_lums[k];
+          _diffuse_source_positions[dst] = local_positions[k];
+          _diffuse_source_subgrid_indices[dst] = local_subgrid_indices[k];
+          _diffuse_photons[dst] = local_photons[k];
+          _diffuse_source_frequencies[dst] = local_frequencies[k];
         }
       }
+
+      _total_diffuse_luminosity = total_lum_sum;
+      _total_diffuse_photons = total_phot_sum;
 
       _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
       _snap_diffuse_source_positions = _diffuse_source_positions;
@@ -384,11 +413,9 @@ public:
 
       _last_sf = _total_time;
       updated = true;
-   // }
 
-    updated = updated && get_total_diffuse_luminosity() > 0.0;
-    return updated;
-
+      updated = updated && get_total_diffuse_luminosity() > 0.0;
+      return updated;
   }
 
 

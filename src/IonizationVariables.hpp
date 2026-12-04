@@ -675,6 +675,22 @@ public:
 #endif
   }
 
+  inline void increase_mean_intensity_atomic(const int_fast32_t ion,
+                                             const double dmean_intensity) {
+#ifdef HAVE_OPENMP
+#pragma omp atomic
+#endif
+    _mean_intensity[ion] += dmean_intensity;
+  }
+
+  inline void increase_heating_atomic(const int_fast32_t heating_term,
+                                      const double dheating) {
+#ifdef HAVE_OPENMP
+#pragma omp atomic
+#endif
+    _heating[heating_term] += dheating;
+  }
+
 
   inline void increment_counter(const bool dust) {
     if (dust) {

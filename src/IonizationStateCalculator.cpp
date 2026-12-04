@@ -1481,7 +1481,6 @@ int hydrogen_helium_ode_system(double t, const double y[], double f[], void *par
     return GSL_SUCCESS;
 }
 
-
 void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
     const double alphaH, const double alphaHe, const double alphaHe2, const double jH,
     const double jHe, const double jHe2, const double nH, const double AHe, const double T,
@@ -1490,7 +1489,7 @@ void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
 
   // McCallum et al. (2024b)
   // Equations 1-3
-  
+
   SafeGslOde::set_element(0);
   // The implicit He++ fraction must be non-negative, including after advection.
   if (he0 + hep > 1.) {
@@ -1500,38 +1499,54 @@ void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
     SafeGslOde::diagnostic(sum > 1. + 1.e-8 ? SafeGslOde::SIMPLEX_CORRECTED :
         SafeGslOde::OUTPUT_CLAMPED, "input helium sum above one");
   }
-  
+
   // Wood, Mathis & Ercolano (2004), sections 3.3 and 7
   // Equation 25
   double alpha_e_2sP = 4.17e-20 * std::pow(T * 1.e-4, -0.861);
   double sqrtT = std::sqrt(T);
 
+  double coefficients[13] = {alphaH, alphaHe, alphaHe2, jH, jHe, jHe2, nH, AHe,
+                             gammaH, gammaHe1, gammaHe2, sqrtT, alpha_e_2sP};
 
-  double coefficients[13] = {alphaH, alphaHe, alphaHe2, jH, jHe, jHe2, nH, AHe, gammaH, gammaHe1, gammaHe2, 
-              sqrtT,alpha_e_2sP};
-
-  double y[3] = {h0,he0,hep};
+  double y[3] = {h0, he0, hep};
 
   double t = 0.0;
 
-  gsl_odeiv2_system sys = {hydrogen_helium_ode_system, nullptr, 3, coefficients};
+  // Thread-local workspace mirroring SafeGslOde::DriverWorkspace:
+  // GSL retains a pointer to sys, so both sys and driver live in thread_local storage
+  // and only sys.params is updated per cell (eliminating per-cell malloc/free).
+  struct TimeDepHHeWorkspace {
+    gsl_odeiv2_system sys{hydrogen_helium_ode_system, nullptr, 3, nullptr};
+    gsl_odeiv2_driver *driver = nullptr;
+    ~TimeDepHHeWorkspace() {
+      if (driver != nullptr) {
+        ::gsl_odeiv2_driver_free(driver);
+      }
+    }
+  };
+  static thread_local TimeDepHHeWorkspace workspace;
 
-  gsl_odeiv2_driver *driver = gsl_odeiv2_driver_alloc_y_new(
-        &sys, gsl_odeiv2_step_rkf45, ts, 1e-4, 0.0);
-
-  int status = gsl_odeiv2_driver_apply(driver, &t, ts, y);
-
-
-
-  if (status != GSL_SUCCESS) {
-      std::cout << h0 << " " << he0 << " " << hep << std::endl;
-      std::cout <<  alphaH << " " << alphaHe <<  " " << alphaHe2 << " " << jH << " "  << jHe << " "  << gammaH << " "  << gammaHe1 << " "  << gammaHe2 << std::endl;
-      std::cout << nH << " "  << AHe << " "  << T << " "  << std::endl;
-      cmac_error("Error in solver!");
+  workspace.sys.params = coefficients;
+  if (workspace.driver == nullptr) {
+    workspace.driver = SafeGslOde::raw_driver_alloc_y_new(
+        &workspace.sys, gsl_odeiv2_step_rkf45, ts, 1e-4, 0.0);
   }
 
+  ::gsl_odeiv2_driver_reset_hstart(workspace.driver, ts);
 
-  gsl_odeiv2_driver_free(driver);
+  const int status =
+      SafeGslOde::raw_driver_apply(workspace.driver, &t, ts, y);
+
+  workspace.sys.params = nullptr;
+
+  if (status != GSL_SUCCESS) {
+    std::cout << h0 << " " << he0 << " " << hep << std::endl;
+    std::cout << alphaH << " " << alphaHe << " " << alphaHe2 << " " << jH << " "
+              << jHe << " " << gammaH << " " << gammaHe1 << " " << gammaHe2
+              << std::endl;
+    std::cout << nH << " " << AHe << " " << T << " " << std::endl;
+    cmac_error("Error in solver!");
+  }
 
   finish_element(y, 1);
   finish_element(y + 1, 2);
@@ -1539,10 +1554,9 @@ void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
   he0 = y[1];
   hep = y[2];
 
-
-  h0 = std::min(h0,1.);
-  he0 = std::min(he0,1.);
-  hep = std::min(hep,1.);
+  h0 = std::min(h0, 1.);
+  he0 = std::min(he0, 1.);
+  hep = std::min(hep, 1.);
 
   if (h0 != h0) {
     cmac_warning("Nan H0 in solver. Setting 0.999");
@@ -1556,9 +1570,8 @@ void IonizationStateCalculator::compute_time_dependent_hydrogen_helium(
     cmac_warning("Nan Hep in solver. Setting 0.001");
     hep = 0.001;
   }
-
-
 }
+
 
 int hydrogen_helium_avg_ode_system(double t, const double y[], double f[], void *params) {
     (void)(t); // Avoid unused parameter warning

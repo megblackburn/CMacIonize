@@ -39,13 +39,13 @@ CloudyRadiativeCooling::CloudyRadiativeCooling() {
   const double nH2inv = 1. / (nH * nH);
 
 #ifdef HAS_HELIUM
-  const std::string cool_name = "RadLoss_MetalsOnly_Cloudy.rates";
-  const std::string emis_name = "Metals_Only_Ionising_Emissivity.rates";
-  const std::string cdf_name  = "Metals_Only_Ionising_Spectrum_CDF.dat";
+  const std::string cool_name = "RadLoss_Metals_Only_Cloudy.rates";
+  const std::string emis_name = "Metals_Only_284eV_Ionising_Emissivity.rates";
+  const std::string cdf_name  = "Metals_Only_284eV_Ionising_Spectrum_CDF.dat";
 #else
   const std::string cool_name = "RadLoss_Metals_and_He_Only_Cloudy.rates";
-  const std::string emis_name = "Metals_and_He_Ionising_Emissivity.rates";
-  const std::string cdf_name  = "Metals_and_He_Ionising_Spectrum_CDF.dat";
+  const std::string emis_name = "Metals_and_He_284eV_Ionising_Emissivity.rates";
+  const std::string cdf_name  = "Metals_and_He_284eV_Ionising_Spectrum_CDF.dat";
 #endif
 
   // 1. Load Cooling Rates
