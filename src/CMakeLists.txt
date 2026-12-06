@@ -109,8 +109,8 @@ configure_file(${PROJECT_SOURCE_DIR}/src/CloudyDataLocation.hpp.in
 # ChiantiExcitationDataLocation.hpp
 file(COPY ${PROJECT_SOURCE_DIR}/data/chianti_excitations/
      DESTINATION ${PROJECT_BINARY_DIR}/data/chianti_excitations/)
-set(CHIANTIEXCITATIONDATALOCATIO ${PROJECT_BINARY_DIR}/data/chianti_excitations/)
-message(STATUS "ChiantiExcitationDataLocation.hpp: ${CHIANTIEXCITATIONDATALOCATIO}")
+set(CHIANTIEXCITATIONDATALOCATION ${PROJECT_BINARY_DIR}/data/chianti_excitations/)
+message(STATUS "ChiantiExcitationDataLocation.hpp: ${CHIANTIEXCITATIONDATALOCATION}")
 configure_file(${PROJECT_SOURCE_DIR}/src/ChiantiExcitationDataLocation.hpp.in
                ${PROJECT_BINARY_DIR}/src/ChiantiExcitationDataLocation.hpp @ONLY)
 

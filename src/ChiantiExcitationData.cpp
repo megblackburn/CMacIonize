@@ -11,6 +11,11 @@ ChiantiExcitationData::ChiantiExcitationData() {
       UnitConverter::to_SI< QUANTITY_NUMBER_DENSITY >(1., "cm^-3");
   const double nH2inv = 1. / (nH * nH);
 
+  std::string base_dir = std::string(CHIANTIEXCITATIONDATALOCATION);
+  if (!base_dir.empty() && base_dir.back() != '/') {
+    base_dir += '/';
+  }
+
   const std::string filenames[CHIANTI_EXC_NUMSPECIES] = {
       "HI_line_cooling.dat",
       "HeI_line_cooling.dat",
@@ -18,9 +23,11 @@ ChiantiExcitationData::ChiantiExcitationData() {
   };
 
   for (int s = 0; s < CHIANTI_EXC_NUMSPECIES; ++s) {
-    const std::string fullpath = std::string(CHIANTIEXCITATIONDATALOCATION) + filenames[s];
+    const std::string fullpath = base_dir + filenames[s];
     std::ifstream infile(fullpath);
-    cmac_assert_message(infile.is_open(), "Could not open %s", filenames[s].c_str());
+    if (!infile.is_open()) {
+      cmac_error("Could not open CHIANTI excitation file: %s", fullpath.c_str());
+    }
 
     std::string line;
     while (std::getline(infile, line)) {
@@ -32,7 +39,6 @@ ChiantiExcitationData::ChiantiExcitationData() {
       double rate_raw = 0.0;
       if (linestream >> temp >> rate_raw) {
         if (temp > 0.0) {
-          // Convert CGS [erg cm^3 s^-1] to SI [W m^3] using UnitConverter
           const double rate_si =
               UnitConverter::to_SI< QUANTITY_ENERGY_CHANGE_RATE >(
                   rate_raw, "erg cm^-3 s^-1") *
@@ -45,7 +51,10 @@ ChiantiExcitationData::ChiantiExcitationData() {
     }
 
     const size_t n = _temperatures[s].size();
-    cmac_assert_message(n >= 2, "Insufficient data rows in %s", filenames[s].c_str());
+    if (n < 2) {
+      cmac_error("Insufficient data rows (%zu) in CHIANTI excitation file: %s",
+                 n, fullpath.c_str());
+    }
 
     _min_logT[s] = _log_temperatures[s][0];
     _inverse_avg_dlogT[s] =
