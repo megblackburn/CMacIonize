@@ -1784,66 +1784,83 @@ public:
       const double timestep, const ExternalPotential *external_potential,
       const GalacticShearingBox *galactic_shearing_box,
       const CoordinateVector< bool > &periodicity) override {
-    if (!_float_sources || timestep <= 0.) {
+    if (!_float_sources || timestep <= 0. || _source_positions.empty()) {
       return;
     }
-    size_t i = 0;
-    while (i < _source_positions.size()) {
-      const bool was_inside =
-          grid_creator->get_box().inside(_source_positions[i]);
+
+    const Box<> box = grid_creator->get_box();
+    const bool has_indices = !_source_indices.empty();
+    size_t write_idx = 0;
+
+    for (size_t i = 0; i < _source_positions.size(); ++i) {
+      CoordinateVector<> pos = _source_positions[i];
+      CoordinateVector<> vel = _source_velocities[i];
+
+      const bool was_inside = box.inside(pos);
       size_t old_subgrid = 0;
+
       if (was_inside) {
-        old_subgrid = grid_creator->get_subgrid(_source_positions[i]).get_index();
-      }
-      if (grid_creator->get_box().inside(_source_positions[i])) {
-        HydroDensitySubGrid &subgrid =
-            *grid_creator->get_subgrid(_source_positions[i]);
-        const auto cell = subgrid.get_hydro_cell(_source_positions[i]);
-        _source_velocities[i] +=
-            cell.get_hydro_variables().get_gravitational_acceleration() *
-            timestep;
+        auto subgrid_it = grid_creator->get_subgrid(pos);
+        old_subgrid = subgrid_it.get_index();
+        const auto cell = (*subgrid_it).get_hydro_cell(pos);
+        vel += cell.get_hydro_variables().get_gravitational_acceleration() *
+               timestep;
       } else if (external_potential != nullptr) {
         // A source can leave through a vertical boundary before disappearing.
-        _source_velocities[i] += external_potential->get_acceleration(
-                                    _source_positions[i]) *
-                                timestep;
+        vel += external_potential->get_acceleration(pos) * timestep;
       }
+
       if (galactic_shearing_box != nullptr) {
-        galactic_shearing_box->apply_to_source(_source_positions[i],
-                                                _source_velocities[i],
-                                                timestep);
+        galactic_shearing_box->apply_to_source(pos, vel, timestep);
       }
-      _source_positions[i] += _source_velocities[i] * timestep;
+      pos += vel * timestep;
 
       // Source particles obey the same ordinary periodic boundaries as the
       // gas.  (The Galactic shearing box still has no shearing remap.)
-      const Box<> box = grid_creator->get_box();
-      wrap_bursty_source_position(_source_positions[i], box,
-                                         periodicity);
-      if (!grid_creator->get_box().inside(_source_positions[i])) {
+      wrap_bursty_source_position(pos, box, periodicity);
+
+      if (!box.inside(pos)) {
         if (_log != nullptr) {
           _log->write_warning(
               "Removing MixedDriving source after it left the simulation box.");
         }
-        _source_positions.erase(_source_positions.begin() + i);
-        _source_velocities.erase(_source_velocities.begin() + i);
-        _source_lifetimes.erase(_source_lifetimes.begin() + i);
-        _source_ages.erase(_source_ages.begin() + i);
-        _source_luminosities.erase(_source_luminosities.begin() + i);
-        _source_escaping_luminosities.erase(_source_escaping_luminosities.begin() + i);
-        _source_masses.erase(_source_masses.begin() + i);
-        _spectrum_index.erase(_spectrum_index.begin() + i);
-        if (i < _source_indices.size()) {
-          _source_indices.erase(_source_indices.begin() + i);
-        }
         _sources_changed = true;
-      } else {
-        if (was_inside &&
-            old_subgrid !=
-                grid_creator->get_subgrid(_source_positions[i]).get_index()) {
-          _sources_changed = true;
+        continue;
+      }
+
+      if (was_inside &&
+          old_subgrid != grid_creator->get_subgrid(pos).get_index()) {
+        _sources_changed = true;
+      }
+
+      _source_positions[write_idx] = pos;
+      _source_velocities[write_idx] = vel;
+      if (write_idx != i) {
+        _source_lifetimes[write_idx] = _source_lifetimes[i];
+        _source_ages[write_idx] = _source_ages[i];
+        _source_luminosities[write_idx] = _source_luminosities[i];
+        _source_escaping_luminosities[write_idx] =
+            _source_escaping_luminosities[i];
+        _source_masses[write_idx] = _source_masses[i];
+        _spectrum_index[write_idx] = _spectrum_index[i];
+        if (has_indices && i < _source_indices.size()) {
+          _source_indices[write_idx] = _source_indices[i];
         }
-        ++i;
+      }
+      ++write_idx;
+    }
+
+    if (write_idx < _source_positions.size()) {
+      _source_positions.resize(write_idx);
+      _source_velocities.resize(write_idx);
+      _source_lifetimes.resize(write_idx);
+      _source_ages.resize(write_idx);
+      _source_luminosities.resize(write_idx);
+      _source_escaping_luminosities.resize(write_idx);
+      _source_masses.resize(write_idx);
+      _spectrum_index.resize(write_idx);
+      if (has_indices) {
+        _source_indices.resize(write_idx);
       }
     }
   }

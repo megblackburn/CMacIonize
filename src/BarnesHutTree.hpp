@@ -29,171 +29,283 @@
 
 #include "PhysicalConstants.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
-#include <memory>
+#include <vector>
 
 class BarnesHutTree {
 public:
+  struct TreeNode {
+    double mass;
+    double com_x;
+    double com_y;
+    double com_z;
+    double dimensions;
+    double mid_x;
+    double mid_y;
+    double mid_z;
+    std::array<int32_t, 8> children;
+    double single_volume;
+    bool has_single_particle;
+
+    TreeNode(const double node_dimensions, const double mx, const double my,
+             const double mz)
+        : mass(0.0), com_x(0.0), com_y(0.0), com_z(0.0),
+          dimensions(node_dimensions), mid_x(mx), mid_y(my), mid_z(mz),
+          single_volume(0.0), has_single_particle(false) {
+      children.fill(-1);
+    }
+  };
+
   BarnesHutTree(const CoordinateVector<double> &grid_dimensions,
-                const CoordinateVector<double> box_anchor, const double theta)
+                const CoordinateVector<double> box_anchor, const double theta,
+                const size_t expected_cells = 0)
       : _grid_dimensions(grid_dimensions), _box_anchor(box_anchor),
-        _theta(theta),
+        _theta2(theta * theta),
         _newton_G(PhysicalConstants::get_physical_constant(
             PHYSICALCONSTANT_NEWTON_CONSTANT)) {
 
-    // One cubic root covers the whole domain, also for non-cubic boxes.
-    const double root_dimension = _grid_dimensions.max();
-    const CoordinateVector<double> root_midpoint =
-        _box_anchor + 0.5 * _grid_dimensions;
-    _root = std::unique_ptr< TreeNode >(
-        new TreeNode(root_dimension, root_midpoint));
+    _root_dimension = _grid_dimensions.max();
+    _root_midpoint = _box_anchor + 0.5 * _grid_dimensions;
+    _root_mass = 0.0;
+    _root_com_x = 0.0;
+    _root_com_y = 0.0;
+    _root_com_z = 0.0;
+
+    const double oct_dim = _root_dimension * 0.5;
+    const double quarter = oct_dim * 0.5;
+    const size_t per_octant = (expected_cells > 0) ? (expected_cells / 5) : 0;
+
+    for (size_t i = 0; i < 8; ++i) {
+      if (per_octant > 0) {
+        _octants[i].reserve(per_octant);
+      }
+      _octants[i].emplace_back(oct_dim,
+                               _root_midpoint.x() + (i & 1 ? quarter : -quarter),
+                               _root_midpoint.y() + (i & 2 ? quarter : -quarter),
+                               _root_midpoint.z() + (i & 4 ? quarter : -quarter));
+    }
   }
 
-  void insert(const HydroDensitySubGrid::hydroiterator &cell) {
-    const double cell_mass = cell.get_hydro_variables().get_conserved_mass();
-    if (!(cell_mass > 0.) || !std::isfinite(cell_mass)) {
-      return;
+  template <typename SubGridCreatorType>
+  void build_parallel(SubGridCreatorType *grid_creator) {
+    const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
+
+#ifdef HAVE_OPENMP
+#pragma omp parallel for schedule(static, 1)
+#endif
+    for (size_t oct = 0; oct < 8; ++oct) {
+      std::vector<TreeNode> &nodes = _octants[oct];
+      for (size_t this_igrid = 0; this_igrid < num_orig_subgrids; ++this_igrid) {
+        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
+        for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
+          const double cell_mass = it.get_hydro_variables().get_conserved_mass();
+          if (!(cell_mass > 0.0) || !std::isfinite(cell_mass)) continue;
+
+          const CoordinateVector<double> pos = it.get_cell_midpoint();
+          size_t target_oct = 0;
+          if (pos.x() >= _root_midpoint.x()) target_oct |= 1;
+          if (pos.y() >= _root_midpoint.y()) target_oct |= 2;
+          if (pos.z() >= _root_midpoint.z()) target_oct |= 4;
+
+          if (target_oct == oct) {
+            insert_recursive(nodes, 0, pos.x(), pos.y(), pos.z(), cell_mass,
+                             it.get_volume(), 1);
+          }
+        }
+      }
     }
-    if (_root) {
-      _root->insert(cell);
+
+    double tot_m = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
+    for (size_t oct = 0; oct < 8; ++oct) {
+      const TreeNode &top = _octants[oct].front();
+      if (top.mass > 0.0) {
+        tot_m += top.mass;
+        cx += top.mass * top.com_x;
+        cy += top.mass * top.com_y;
+        cz += top.mass * top.com_z;
+      }
+    }
+    _root_mass = tot_m;
+    if (tot_m > 0.0) {
+      _root_com_x = cx / tot_m;
+      _root_com_y = cy / tot_m;
+      _root_com_z = cz / tot_m;
     }
   }
 
-  CoordinateVector<double>
+  inline CoordinateVector<double>
   compute_gravity(HydroDensitySubGrid::hydroiterator &cell) const {
     CoordinateVector<double> acceleration(0.0, 0.0, 0.0);
-    if (_root && _root->mass > 0.) {
-      acceleration = _root->compute_gravity_recursive(cell, _theta, _newton_G);
+    if (_root_mass > 0.0) {
+      const CoordinateVector<double> pos = cell.get_cell_midpoint();
+      const double cell_mass = cell.get_hydro_variables().get_conserved_mass();
+      const double cell_size = std::cbrt(cell.get_volume());
+      const double softening2 = 0.25 * cell_size * cell_size;
+      double total_potential =
+          cell.get_hydro_variables().get_gravitational_potential();
+
+      double ax = 0.0, ay = 0.0, az = 0.0;
+      for (size_t oct = 0; oct < 8; ++oct) {
+        if (_octants[oct].front().mass > 0.0) {
+          compute_gravity_recursive(_octants[oct], 0, pos.x(), pos.y(), pos.z(),
+                                    cell_mass, softening2, total_potential, ax,
+                                    ay, az);
+        }
+      }
+      cell.get_hydro_variables().set_gravitational_potential(total_potential);
+      acceleration = CoordinateVector<double>(ax, ay, az);
     }
     return acceleration;
   }
 
   ~BarnesHutTree() = default;
 
-  class TreeNode {
-  public:
-    double mass;
-    CoordinateVector<double> center_of_mass;
-    double dimensions;
-    CoordinateVector<double> node_midpoint;
-    std::unique_ptr<TreeNode> children[8];
-
-    TreeNode(const double node_dimensions,
-             const CoordinateVector<double> node_midpoint)
-        : mass(0.), center_of_mass(CoordinateVector<double>()),
-          dimensions(node_dimensions), node_midpoint(node_midpoint) {
-      for (int i = 0; i < 8; ++i) {
-        children[i] = nullptr;
-      }
-    }
-
-    void insert(const HydroDensitySubGrid::hydroiterator &cell) {
-      const double cell_mass = cell.get_hydro_variables().get_conserved_mass();
-      if (!(cell_mass > 0.) || !std::isfinite(cell_mass)) {
-        return;
-      }
-
-      const CoordinateVector<double> cell_position = cell.get_cell_midpoint();
-
-      // Stable COM update that also handles previously empty nodes.
-      if (mass > 0.) {
-        const double total_mass = mass + cell_mass;
-        center_of_mass =
-            (center_of_mass * mass + cell_position * cell_mass) / total_mass;
-        mass = total_mass;
-      } else {
-        center_of_mass = cell_position;
-        mass = cell_mass;
-      }
-
-      const double resolution = std::cbrt(cell.get_volume());
-      if (!(resolution > 0.) || dimensions <= 1.01 * resolution) {
-        // Leaf-scale node: no further subdivision needed.
-        return;
-      }
-
-      if (children[0] == nullptr) {
-        subdivide();
-      }
-
-      children[child_index(cell_position)]->insert(cell);
-    }
-
-    int child_index(const CoordinateVector<double> &position) const {
-      int index = 0;
-      if (position.x() >= node_midpoint.x()) index |= 1;
-      if (position.y() >= node_midpoint.y()) index |= 2;
-      if (position.z() >= node_midpoint.z()) index |= 4;
-      return index;
-    }
-
-    void subdivide() {
-      for (int i = 0; i < 8; ++i) {
-        const double child_dimensions = dimensions / 2.;
-        CoordinateVector<double> child_midpoint =
-            node_midpoint +
-            CoordinateVector<double>((i & 1 ? 1. : -1.) * child_dimensions / 2.,
-                                     (i & 2 ? 1. : -1.) * child_dimensions / 2.,
-                                     (i & 4 ? 1. : -1.) * child_dimensions / 2.);
-        children[i].reset(new TreeNode(child_dimensions, child_midpoint));
-      }
-    }
-
-    CoordinateVector<double>
-    compute_gravity_recursive(HydroDensitySubGrid::hydroiterator &cell,
-                              const double theta,
-                              const double newton_G) const {
-      if (!(mass > 0.)) {
-        return CoordinateVector<double>(0.0, 0.0, 0.0);
-      }
-
-      const CoordinateVector<double> position = cell.get_cell_midpoint();
-      const CoordinateVector<double> r = center_of_mass - position;
-      const double r2 = r.norm2();
-      const bool is_leaf = (children[0] == nullptr);
-
-      // Avoid singular self-force; tie the cut-off to local cell size.
-      const double cell_size = std::cbrt(cell.get_volume());
-      const double softening = 0.25 * cell_size;
-      const double softening2 = softening * softening;
-
-      if (is_leaf || (r2 > 0. && dimensions * dimensions <= theta * theta * r2)) {
-        if (r2 <= softening2) {
-          return CoordinateVector<double>(0.0, 0.0, 0.0);
-        }
-
-        const double inv_r = 1. / std::sqrt(r2);
-        const double inv_r3 = inv_r * inv_r * inv_r;
-        const double cell_mass = cell.get_hydro_variables().get_conserved_mass();
-
-        // Store pair-wise potential energy with 1/2 factor to avoid double counting.
-        const double potential = -0.5 * newton_G * mass * cell_mass * inv_r;
-        cell.get_hydro_variables().set_gravitational_potential(
-            cell.get_hydro_variables().get_gravitational_potential() +
-            potential);
-
-        return newton_G * mass * r * inv_r3;
-      } else {
-        CoordinateVector<double> acceleration(0., 0., 0.);
-        for (const auto &child : children) {
-          if (child) {
-            acceleration +=
-                child->compute_gravity_recursive(cell, theta, newton_G);
-          }
-        }
-        return acceleration;
-      }
-    }
-
-  };
-
 private:
-  std::unique_ptr< TreeNode > _root;
+  std::array<std::vector<TreeNode>, 8> _octants;
   CoordinateVector<double> _grid_dimensions;
   CoordinateVector<double> _box_anchor;
-  double _theta;
+  CoordinateVector<double> _root_midpoint;
+  double _root_dimension;
+  double _root_mass;
+  double _root_com_x;
+  double _root_com_y;
+  double _root_com_z;
+  double _theta2;
   double _newton_G;
-};
 
+  inline size_t child_index(const TreeNode &node, const double px,
+                            const double py, const double pz) const {
+    size_t index = 0;
+    if (px >= node.mid_x) index |= 1;
+    if (py >= node.mid_y) index |= 2;
+    if (pz >= node.mid_z) index |= 4;
+    return index;
+  }
+
+  inline void subdivide(std::vector<TreeNode> &nodes, const int32_t node_idx) {
+    const double child_dim = nodes[node_idx].dimensions * 0.5;
+    const double quarter = child_dim * 0.5;
+    const double mx = nodes[node_idx].mid_x;
+    const double my = nodes[node_idx].mid_y;
+    const double mz = nodes[node_idx].mid_z;
+
+    for (size_t i = 0; i < 8; ++i) {
+      const int32_t child_idx = static_cast<int32_t>(nodes.size());
+      nodes[node_idx].children[i] = child_idx;
+      nodes.emplace_back(child_dim, mx + (i & 1 ? quarter : -quarter),
+                         my + (i & 2 ? quarter : -quarter),
+                         mz + (i & 4 ? quarter : -quarter));
+    }
+  }
+
+  void insert_recursive(std::vector<TreeNode> &nodes, const int32_t node_idx,
+                        const double px, const double py, const double pz,
+                        const double p_mass, const double p_vol,
+                        const int depth) {
+    if (nodes[node_idx].mass == 0.0 && nodes[node_idx].children.front() == -1) {
+      TreeNode &node = nodes[node_idx];
+      node.mass = p_mass;
+      node.com_x = px;
+      node.com_y = py;
+      node.com_z = pz;
+      node.single_volume = p_vol;
+      node.has_single_particle = true;
+      return;
+    }
+
+    if (nodes[node_idx].has_single_particle) {
+      const double old_x = nodes[node_idx].com_x;
+      const double old_y = nodes[node_idx].com_y;
+      const double old_z = nodes[node_idx].com_z;
+      const double dx = old_x - px;
+      const double dy = old_y - py;
+      const double dz = old_z - pz;
+
+      if (depth >= 32 || (dx * dx + dy * dy + dz * dz) == 0.0) {
+        TreeNode &node = nodes[node_idx];
+        const double total_mass = node.mass + p_mass;
+        const double inv_tot = 1.0 / total_mass;
+        node.com_x = (old_x * node.mass + px * p_mass) * inv_tot;
+        node.com_y = (old_y * node.mass + py * p_mass) * inv_tot;
+        node.com_z = (old_z * node.mass + pz * p_mass) * inv_tot;
+        node.mass = total_mass;
+        return;
+      }
+
+      const double old_mass = nodes[node_idx].mass;
+      const double old_vol = nodes[node_idx].single_volume;
+      nodes[node_idx].has_single_particle = false;
+      subdivide(nodes, node_idx);
+      const int32_t old_child =
+          nodes[node_idx].children[child_index(nodes[node_idx], old_x, old_y, old_z)];
+      insert_recursive(nodes, old_child, old_x, old_y, old_z, old_mass, old_vol,
+                       depth + 1);
+    }
+
+    TreeNode &node = nodes[node_idx];
+    const double total_mass = node.mass + p_mass;
+    const double inv_tot = 1.0 / total_mass;
+    node.com_x = (node.com_x * node.mass + px * p_mass) * inv_tot;
+    node.com_y = (node.com_y * node.mass + py * p_mass) * inv_tot;
+    node.com_z = (node.com_z * node.mass + pz * p_mass) * inv_tot;
+    node.mass = total_mass;
+
+    const int32_t target_child =
+        node.children[child_index(node, px, py, pz)];
+    insert_recursive(nodes, target_child, px, py, pz, p_mass, p_vol, depth + 1);
+  }
+
+  void compute_gravity_recursive(const std::vector<TreeNode> &nodes,
+                                 const int32_t node_idx, const double px,
+                                 const double py, const double pz,
+                                 const double cell_mass,
+                                 const double softening2,
+                                 double &total_potential, double &ax,
+                                 double &ay, double &az) const {
+    const TreeNode &node = nodes[node_idx];
+    if (!(node.mass > 0.0)) {
+      return;
+    }
+
+    const double rx = node.com_x - px;
+    const double ry = node.com_y - py;
+    const double rz = node.com_z - pz;
+    const double r2 = rx * rx + ry * ry + rz * rz;
+    const bool is_leaf = (node.children.front() == -1);
+
+    if (is_leaf && r2 == 0.0) {
+      return;
+    }
+
+    const double gx = node.mid_x - px;
+    const double gy = node.mid_y - py;
+    const double gz = node.mid_z - pz;
+    const double r2_geom = gx * gx + gy * gy + gz * gz;
+
+    if (is_leaf ||
+        (r2_geom > 0.0 && node.dimensions * node.dimensions <= _theta2 * r2_geom)) {
+      const double r2_soft = r2 + softening2;
+      const double inv_r = 1.0 / std::sqrt(r2_soft);
+      const double inv_r3 = inv_r * inv_r * inv_r;
+      const double gm = _newton_G * node.mass;
+
+      total_potential += -0.5 * gm * cell_mass * inv_r;
+      const double fac = gm * inv_r3;
+      ax += fac * rx;
+      ay += fac * ry;
+      az += fac * rz;
+      return;
+    }
+
+    for (size_t i = 0; i < 8; ++i) {
+      const int32_t child = node.children[i];
+      if (child != -1) {
+      compute_gravity_recursive(nodes, child, px, py, pz, cell_mass,
+      softening2, total_potential, ax, ay, az);
+      }
+    }
+  }
+};
 #endif

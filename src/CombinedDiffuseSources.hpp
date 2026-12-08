@@ -146,7 +146,7 @@ private:
   inline double sample_bremsstrahlung(const double temp,
                                       RandomGenerator &local_rng) const {
     constexpr double E_min = 13.60;
-    constexpr double E_max = 54.40;
+    constexpr double E_max = 54.4;
     if (temp <= 1.0e3) return E_min * EV_TO_HZ;
 
     const double kT_eV = KB_EV * temp;
@@ -218,65 +218,117 @@ public:
     if (delta_time < 0.0) return;
 
     const double inv_dt = (delta_time > 0.0) ? (1.0 / delta_time) : 0.0;
-    const double EPSILON_PHOTONS = 1e-5;
+    const double EPSILON_PHOTONS = 1e30;
 
-    const size_t num_subgrids = grid_creator->number_of_original_subgrids();
-    if (num_subgrids == 0) return;
-
-    std::vector< std::vector< CellMergeEntry > > subgrid_cells(num_subgrids);
-
-
-    #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t igrid = 0; igrid < num_subgrids; ++igrid) {
-      HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(igrid);
-      const size_t num_cells = subgrid.get_number_of_cells();
-      subgrid_cells[igrid].resize(num_cells);
-
-      for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
-        const size_t icell = it.get_index();
-        const auto &ion_vars = it.get_ionization_variables();
-
-        const double n_metal = ion_vars.get_cie_metal_photon_number();
-        const double n_Hep   = ion_vars.get_Hep_excitation_photon_number();
-        const double n_He0   = ion_vars.get_He0_excitation_photon_number();
-        const double n_ff    = ion_vars.get_bremsstrahlung_photon_number();
-
-        CellMergeEntry &entry = subgrid_cells[igrid][icell];
-        entry.pos         = it.get_cell_midpoint();
-        entry.subgrid_idx = igrid;
-        entry.volume      = it.get_volume();
-        entry.temp        = ion_vars.get_temperature();
-        entry.rate_metal  = n_metal * inv_dt;
-        entry.rate_Hep    = n_Hep * inv_dt;
-        entry.rate_He0    = n_He0 * inv_dt;
-        entry.rate_ff     = n_ff  * inv_dt;
-      }
+    if (!_shock_cache_valid) {
+      cache_shock_sources(grid_creator);
     }
 
+    const size_t n_subgrids = grid_creator->number_of_original_subgrids();
+    const size_t cells_per_subgrid = (*grid_creator->get_subgrid(0)).get_number_of_cells();
+    const size_t total_cells = n_subgrids * cells_per_subgrid;
+
+    static CellMergeEntry *flat_grid = nullptr;
+    static uint8_t *is_active = nullptr;
+    static size_t allocated_cells = 0;
+    if (allocated_cells != total_cells) {
+      ::operator delete[](flat_grid);
+      delete[] is_active;
+      flat_grid = static_cast< CellMergeEntry * >(
+          ::operator new[](total_cells * sizeof(CellMergeEntry)));
+      is_active = new uint8_t[total_cells];
+      #pragma omp parallel for schedule(static)
+      for (size_t idx = 0; idx < total_cells; ++idx) {
+        is_active[idx] = 0;
+        flat_grid[idx].subgrid_idx = 0;
+      }
+      allocated_cells = total_cells;
+    }
+
+    // 1. Add cached shock cells in parallel
+    const size_t n_shock = _cached_shock_cells.size();
+    #pragma omp parallel for schedule(static) if(n_shock > 4096)
+    for (size_t i = 0; i < n_shock; ++i) {
+      const CachedShockCell &sc = _cached_shock_cells[i];
+      const size_t flat_idx = sc.subgrid_idx * cells_per_subgrid + sc.cell_idx;
+      CellMergeEntry &e = flat_grid[flat_idx];
+      if (!is_active[flat_idx]) {
+        e = CellMergeEntry{};
+        e.pos = sc.pos;
+        e.subgrid_idx = sc.subgrid_idx;
+        e.volume = sc.volume;
+        e.temp = sc.temp;
+        is_active[flat_idx] = 1;
+      }
+      e.rate_metal += sc.n_metal * inv_dt;
+      e.rate_Hep   += sc.n_Hep * inv_dt;
+      e.rate_He0   += sc.n_He0 * inv_dt;
+      e.rate_ff    += sc.n_ff * inv_dt;
+    }
+
+    // 2. Add active Hydrogen recombination cells in parallel
     if (h_dist != nullptr) {
       const photonsourcenumber_t nH_src = h_dist->get_number_of_diffuse_sources();
+      #pragma omp parallel for schedule(static) if(nH_src > 4096)
       for (photonsourcenumber_t i = 0; i < nH_src; ++i) {
         const size_t igrid = h_dist->get_diffuse_subgrid_index(i);
         const CoordinateVector<> pos = h_dist->get_diffuse_position(i);
-        const size_t icell = (*grid_creator->get_subgrid(igrid)).get_hydro_cell(pos).get_index();
-        const double r_H = h_dist->get_diffuse_cell_luminosity(i);
-
-        subgrid_cells[igrid][icell].rate_H += r_H;
+        auto cellit = (*grid_creator->get_subgrid(igrid)).get_cell(pos);
+        const size_t flat_idx = igrid * cells_per_subgrid + cellit.get_index();
+        CellMergeEntry &e = flat_grid[flat_idx];
+        if (!is_active[flat_idx]) {
+          e = CellMergeEntry{};
+          e.pos = pos;
+          e.subgrid_idx = igrid;
+          e.volume = cellit.get_volume();
+          e.temp = cellit.get_ionization_variables().get_temperature();
+          is_active[flat_idx] = 1;
+        }
+        e.rate_H += h_dist->get_diffuse_cell_luminosity(i);
       }
     }
 
+    // 3. Add active Helium recombination cells in parallel
     if (he_dist != nullptr) {
       const photonsourcenumber_t nHe_src = he_dist->get_number_of_diffuse_sources();
+      #pragma omp parallel for schedule(static) if(nHe_src > 4096)
       for (photonsourcenumber_t i = 0; i < nHe_src; ++i) {
         const size_t igrid = he_dist->get_diffuse_subgrid_index(i);
         const CoordinateVector<> pos = he_dist->get_diffuse_position(i);
-        const size_t icell = (*grid_creator->get_subgrid(igrid)).get_hydro_cell(pos).get_index();
-        const double r_He = he_dist->get_diffuse_cell_luminosity(i);
-
-        subgrid_cells[igrid][icell].rate_He   += r_He;
-        subgrid_cells[igrid][icell].he_channel = he_dist->get_diffuse_photon_channel(i);
+        auto cellit = (*grid_creator->get_subgrid(igrid)).get_cell(pos);
+        const size_t flat_idx = igrid * cells_per_subgrid + cellit.get_index();
+        CellMergeEntry &e = flat_grid[flat_idx];
+        if (!is_active[flat_idx]) {
+          e = CellMergeEntry{};
+          e.pos = pos;
+          e.subgrid_idx = igrid;
+          e.volume = cellit.get_volume();
+          e.temp = cellit.get_ionization_variables().get_temperature();
+          is_active[flat_idx] = 1;
+        }
+        e.rate_He += he_dist->get_diffuse_cell_luminosity(i);
+        e.he_channel = he_dist->get_diffuse_photon_channel(i);
       }
     }
+
+    // Compact active cells into active_entries and reset is_active flags
+    std::vector< CellMergeEntry > active_entries;
+    #pragma omp parallel
+    {
+      std::vector< CellMergeEntry > local_entries;
+      #pragma omp for schedule(static) nowait
+      for (size_t idx = 0; idx < total_cells; ++idx) {
+        if (is_active[idx]) {
+          local_entries.push_back(flat_grid[idx]);
+          is_active[idx] = 0;
+        }
+      }
+      #pragma omp critical
+      active_entries.insert(active_entries.end(), local_entries.begin(), local_entries.end());
+    }
+
+
+    const size_t n_active = active_entries.size();
 
     #pragma omp parallel
     {
@@ -299,49 +351,48 @@ public:
       double local_tot_rHe0 = 0.0;
       double local_tot_rff  = 0.0;
 
-      #pragma omp for schedule(dynamic, 1)
-      for (size_t igrid = 0; igrid < num_subgrids; ++igrid) {
-        for (const CellMergeEntry &e : subgrid_cells[igrid]) {
-          const double total_rate = e.rate_H + e.rate_He + e.rate_metal +
-                                    e.rate_Hep + e.rate_He0 + e.rate_ff;
-          if (!(total_rate > 0.0)) continue;
+      #pragma omp for schedule(static)
+      for (size_t idx = 0; idx < n_active; ++idx) {
+        const CellMergeEntry &e = active_entries[idx];
+        const double total_rate = e.rate_H + e.rate_He + e.rate_metal +
+                                  e.rate_Hep + e.rate_He0 + e.rate_ff;
+        if (!(total_rate > 0.0)) continue;
 
-          const double total_photons = total_rate * delta_time;
-          if (delta_time > 0.0 && total_photons < EPSILON_PHOTONS) continue;
+        const double total_photons = total_rate * delta_time;
+        if (delta_time > 0.0 && total_photons < EPSILON_PHOTONS) continue;
 
-          DominantDiffuseChannel dominant = DIFFUSE_CHANNEL_H;
-          double max_rate = e.rate_H;
-          if (e.rate_He > max_rate)    { max_rate = e.rate_He;    dominant = DIFFUSE_CHANNEL_HE; }
-          if (e.rate_metal > max_rate) { max_rate = e.rate_metal; dominant = DIFFUSE_CHANNEL_METAL; }
-          if (e.rate_Hep > max_rate)   { max_rate = e.rate_Hep;   dominant = DIFFUSE_CHANNEL_HEP_COLL; }
-          if (e.rate_He0 > max_rate)   { max_rate = e.rate_He0;   dominant = DIFFUSE_CHANNEL_HE0_COLL; }
-          if (e.rate_ff > max_rate)    { max_rate = e.rate_ff;    dominant = DIFFUSE_CHANNEL_FF; }
+        DominantDiffuseChannel dominant = DIFFUSE_CHANNEL_H;
+        double max_rate = e.rate_H;
+        if (e.rate_He > max_rate)    { max_rate = e.rate_He;    dominant = DIFFUSE_CHANNEL_HE; }
+        if (e.rate_metal > max_rate) { max_rate = e.rate_metal; dominant = DIFFUSE_CHANNEL_METAL; }
+        if (e.rate_Hep > max_rate)   { max_rate = e.rate_Hep;   dominant = DIFFUSE_CHANNEL_HEP_COLL; }
+        if (e.rate_He0 > max_rate)   { max_rate = e.rate_He0;   dominant = DIFFUSE_CHANNEL_HE0_COLL; }
+        if (e.rate_ff > max_rate)    { max_rate = e.rate_ff;    dominant = DIFFUSE_CHANNEL_FF; }
 
-          local_lums.push_back(total_rate);
-          local_pos.push_back(e.pos);
-          local_subgrids.push_back(e.subgrid_idx);
-          local_photons.push_back(total_photons);
-          local_sizes.push_back(std::cbrt(e.volume));
-          local_temps.push_back(e.temp);
-          local_he_ch.push_back(e.he_channel);
-          local_doms.push_back(dominant);
+        local_lums.push_back(total_rate);
+        local_pos.push_back(e.pos);
+        local_subgrids.push_back(e.subgrid_idx);
+        local_photons.push_back(total_photons);
+        local_sizes.push_back(std::cbrt(e.volume));
+        local_temps.push_back(e.temp);
+        local_he_ch.push_back(e.he_channel);
+        local_doms.push_back(dominant);
 
-          local_rH.push_back(e.rate_H);
-          local_rHe.push_back(e.rate_He);
-          local_rmet.push_back(e.rate_metal);
-          local_rHep.push_back(e.rate_Hep);
-          local_rHe0.push_back(e.rate_He0);
-          local_rff.push_back(e.rate_ff);
+        local_rH.push_back(e.rate_H);
+        local_rHe.push_back(e.rate_He);
+        local_rmet.push_back(e.rate_metal);
+        local_rHep.push_back(e.rate_Hep);
+        local_rHe0.push_back(e.rate_He0);
+        local_rff.push_back(e.rate_ff);
 
-          local_tot_lum  += total_rate;
-          local_tot_phot += total_photons;
-          local_tot_rH   += e.rate_H;
-          local_tot_rHe  += e.rate_He;
-          local_tot_rmet += e.rate_metal;
-          local_tot_rHep += e.rate_Hep;
-          local_tot_rHe0 += e.rate_He0;
-          local_tot_rff  += e.rate_ff;
-        }
+        local_tot_lum  += total_rate;
+        local_tot_phot += total_photons;
+        local_tot_rH   += e.rate_H;
+        local_tot_rHe  += e.rate_He;
+        local_tot_rmet += e.rate_metal;
+        local_tot_rHep += e.rate_Hep;
+        local_tot_rHe0 += e.rate_He0;
+        local_tot_rff  += e.rate_ff;
       }
 
       #pragma omp critical
@@ -382,6 +433,76 @@ public:
       }
     }
   }
+
+
+    struct CachedShockCell {
+    CoordinateVector<> pos;
+    size_t subgrid_idx = 0;
+    size_t cell_idx = 0;
+    double volume = 0.0;
+    double temp = 0.0;
+    double n_metal = 0.0;
+    double n_Hep = 0.0;
+    double n_He0 = 0.0;
+    double n_ff = 0.0;
+  };
+
+  std::vector< CachedShockCell > _cached_shock_cells;
+  bool _shock_cache_valid = false;
+
+  // Call ONCE right before the MCRT loop (for iloop = 0..nloop) starts!
+  void cache_shock_sources(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator) {
+    _cached_shock_cells.clear();
+    _shock_cache_valid = true;
+
+    const size_t num_subgrids = grid_creator->number_of_original_subgrids();
+    if (num_subgrids == 0) return;
+
+    #pragma omp parallel
+    {
+      std::vector< CachedShockCell > local_shock;
+      #pragma omp for schedule(dynamic, 1)
+      for (size_t igrid = 0; igrid < num_subgrids; ++igrid) {
+        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(igrid);
+        for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
+          const auto &ion_vars = it.get_ionization_variables();
+          const double n_metal = ion_vars.get_cie_metal_photon_number();
+          const double n_Hep   = ion_vars.get_Hep_excitation_photon_number();
+          const double n_He0   = ion_vars.get_He0_excitation_photon_number();
+          const double n_ff    = ion_vars.get_bremsstrahlung_photon_number();
+
+          if ((n_metal + n_Hep + n_He0 + n_ff) > 0.0) {
+            CachedShockCell sc;
+            sc.pos         = it.get_cell_midpoint();
+            sc.subgrid_idx = igrid;
+            sc.cell_idx    = it.get_index();
+            sc.volume      = it.get_volume();
+            sc.temp        = ion_vars.get_temperature();
+            sc.n_metal     = n_metal;
+            sc.n_Hep       = n_Hep;
+            sc.n_He0       = n_He0;
+            sc.n_ff        = n_ff;
+            local_shock.push_back(sc);
+          }
+        }
+      }
+      #pragma omp critical
+      {
+        _cached_shock_cells.insert(_cached_shock_cells.end(),
+                                   local_shock.begin(), local_shock.end());
+      }
+    }
+  }
+
+  double get_total_cached_shock_photons() const {
+    double total = 0.0;
+    for (const CachedShockCell &sc : _cached_shock_cells) {
+      total += sc.n_metal + sc.n_Hep + sc.n_He0 + sc.n_ff;
+    }
+    return total;
+  }
+
+
 
   // --- Standard Getters for DistributedPhotonSource ---
 
@@ -598,19 +719,6 @@ public:
     HDF5Tools::close_group(diffuse_sources);
     HDF5Tools::close_file(file);
 
-    // Clear buffers only after the HDF5 file has closed successfully
-    _snap_positions.clear();
-    _snap_total_luminosities.clear();
-    _snap_total_photons.clear();
-    _snap_temperatures.clear();
-    _snap_dominant_channels.clear();
-    _snap_he_channels.clear();
-    _snap_rate_H.clear();
-    _snap_rate_He.clear();
-    _snap_rate_metal.clear();
-    _snap_rate_Hep_coll.clear();
-    _snap_rate_He0_coll.clear();
-    _snap_rate_ff.clear();
 #else
     (void)filename;
     (void)simulation_time;

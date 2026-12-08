@@ -41,6 +41,7 @@
 #include <iostream>
 #include <gsl/gsl_odeiv2.h>
 #include <gsl/gsl_errno.h>
+#include <gsl/gsl_poly.h>
 
 // Report meaningful solver failures separately from tiny, routine output floors.
 static double bounded_chemistry_fraction(double x) {
@@ -200,7 +201,6 @@ void IonizationStateCalculator::calculate_ionization_state(
 
           ionization_variables.set_squared_ionized_fraction(ION_H_n, std::min(max_ne_ratio, std::max(h1 * ne_over_nH, 0.0)));
           ionization_variables.set_squared_ionized_fraction(ION_He_n, std::min(max_ne_ratio, std::max(hep * ne_over_nH, 0.0)));
-
         }
       } else {
       compute_ionization_states_hydrogen_helium(alphaH, alphaHe,alphaHe2, jH_eff, jHe_eff, ntot,
@@ -424,6 +424,7 @@ void IonizationStateCalculator::calculate_ionization_state(
  * @param charge_transfer_rates ChargeTransferRates.
  * @param ionization_variables IonizationStateVariables to operate on.
  */
+
 void IonizationStateCalculator::compute_ionization_states_metals(
     const double *j_metals, const double ne, const double T, const double T4,
     const double nh0, const double nhe0, const double nhp,
@@ -1033,6 +1034,7 @@ void IonizationStateCalculator::compute_ionization_states_hydrogen_helium(
 
 }
 
+
 /**
  * @brief find_H0() for a system without helium.
  *
@@ -1147,6 +1149,8 @@ double IonizationStateCalculator::compute_ionization_state_hydrogen(
 
   return std::max(1.e-14,xn);
 }
+
+
 int hydrogen_ode_system(double t, const double y[], double f[], void *params) {
     (void)(t); // Avoid unused parameter warning
 
@@ -1285,7 +1289,6 @@ std::pair<double, double> IonizationStateCalculator::compute_time_averaged_hydro
   double y[3] = {x_init, 0.0, 0.0};
   double t = 0.0;
 
-
   gsl_odeiv2_system sys = {hydrogen_time_avg_ode_system, nullptr, 3, coefficients};
 
   const double rate_est = jH + (alphaH + gammaH) * nH;
@@ -1293,16 +1296,12 @@ std::pair<double, double> IonizationStateCalculator::compute_time_averaged_hydro
       ? std::min(ts * 1e-4, 0.05 / rate_est)
       : ts * 1e-4;
 
-  gsl_odeiv2_driver *driver = SafeGslOde::raw_driver_alloc_y_new(
-      &sys, gsl_odeiv2_step_rkf45, std::max(h_init, 1e-15 * ts), 1e-8, 1e-8);
+  int status = SafeGslOde::raw_driver_apply_cached(
+      &sys, gsl_odeiv2_step_rkf45, std::max(h_init, 1e-15 * ts),
+      1e-8, 1.e-8, 100000, &t, ts, y);
 
-  gsl_odeiv2_driver_set_nmax(driver, 10000);
-
-  int status = SafeGslOde::raw_driver_apply(driver, &t, ts, y);
-  
   if (status != GSL_SUCCESS) {
-      cmac_warning("Error in solver! xn = %g",y[0]);
-     // xn = 1e-14;
+    cmac_warning("Error in solver! xn = %g", y[0]);
   }
 
   double x_avg = y[1];
@@ -1319,10 +1318,9 @@ std::pair<double, double> IonizationStateCalculator::compute_time_averaged_hydro
     x2_avg = 1.e-6;
   }
 
-  SafeGslOde::raw_driver_free(driver);
-
   return {x_avg, x2_avg};
 }
+
 
 
 
@@ -1662,10 +1660,11 @@ void IonizationStateCalculator::compute_time_dependent_averaged_hydrogen_helium(
 
 
 
+
 struct ODEParams {
     // At most four explicitly evolved metal stages. Avoid allocating nested
     // vectors for each element in every cell on every hydro step.
-    double coefficients[4][5];
+    double coefficients[8][5];
     size_t levels;
     double ne;
     ODEParams(size_t number_of_levels, double electron_density)

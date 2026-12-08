@@ -106,6 +106,14 @@ configure_file(${PROJECT_SOURCE_DIR}/src/CloudyDataLocation.hpp.in
                ${PROJECT_BINARY_DIR}/src/CloudyDataLocation.hpp @ONLY)
 
 
+# ChiantiExcitationDataLocation.hpp
+file(COPY ${PROJECT_SOURCE_DIR}/data/chianti_excitations/
+     DESTINATION ${PROJECT_BINARY_DIR}/data/chianti_excitations/)
+set(CHIANTIEXCITATIONDATALOCATION ${PROJECT_BINARY_DIR}/data/chianti_excitations/)
+message(STATUS "ChiantiExcitationDataLocation.hpp: ${CHIANTIEXCITATIONDATALOCATION}")
+configure_file(${PROJECT_SOURCE_DIR}/src/ChiantiExcitationDataLocation.hpp.in
+               ${PROJECT_BINARY_DIR}/src/ChiantiExcitationDataLocation.hpp @ONLY)
+
 
 # WMBasicDataLocation.hpp
 set(WMBASIC_DATA ${PROJECT_BINARY_DIR}/data/wmbasic.tar.gz)
@@ -222,6 +230,7 @@ set(LIBSHAREDENGINE_SOURCES
   BimodalCrossSections.hpp
   BenjaminRecombinationRates.cpp
   ChargeTransferRates.cpp
+  ChiantiExcitationData.cpp
   ChiantiRecombinationRates.cpp
   CloudyRadiativeCooling.cpp
   CollisionalRates.cpp

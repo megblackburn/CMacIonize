@@ -35,7 +35,7 @@
 
 /**
  * @brief Disc patch density function.
- * model for hydro equilibrium with the SILCC potential - used in Li, Bryan & Ostriker 2017, ApJ, 841, 101
+ * model for hydro equilibrium with the SILCC/Li et al. potential - used in Li, Bryan & Ostriker 2017, ApJ, 841, 101
  * not true equilibrium due to the DM potential and density floor
  */
 class HydroEquilibriumDensityFunction : public DensityFunction {
@@ -97,7 +97,7 @@ public:
   inline HydroEquilibriumDensityFunction(ParameterFile &params)
       : HydroEquilibriumDensityFunction(
             params.get_physical_value< QUANTITY_SURFACE_DENSITY >(
-                "DensityFunction:stellar surface density", "10 Msol pc^-2"),
+                "DensityFunction:stellar surface density", "30 Msol pc^-2"),
                 params.get_physical_value< QUANTITY_SURFACE_DENSITY >("DensityFunction:gas surface density", "10. Msol pc^-2"),
                 params.get_physical_value< QUANTITY_NUMBER_DENSITY >("DensityFunction:midplane number density", "0.822 cm^-3"),
                 params.get_physical_value< QUANTITY_LENGTH >("DensityFunction:scale height", "300. pc"),

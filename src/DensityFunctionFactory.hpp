@@ -52,6 +52,8 @@
 #include "KelvinHelmholtzDensityFunction.hpp"
 #include "SILCCDensityFunction.hpp"
 #include "HydroEquilibriumDensityFunction.hpp"
+#include "ShockTestDensityFunction.hpp"
+#include "SelfGravityTestDensityFunction.hpp"
 
 // HDF5 dependent implementations
 #ifdef HAVE_HDF5
@@ -188,6 +190,10 @@ public:
       return new SILCCDensityFunction(params);
     } else if (type == "HydroEquilibrium") {
       return new HydroEquilibriumDensityFunction(params);
+    } else if (type == "ShockTest") {
+      return new ShockTestDensityFunction(params, log);
+    } else if (type == "SelfGravityTest") {
+      return new SelfGravityTestDensityFunction(params, log);
 #ifdef HAVE_HDF5
     } else if (type == "AmunSnapshot") {
       return new AmunSnapshotDensityFunction(params, log);

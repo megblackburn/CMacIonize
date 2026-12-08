@@ -24,6 +24,7 @@
  * @author Meg Blackburn (mgb27@st-andrews.ac.uk)
  */
 #include "CloudyRadiativeCooling.hpp"
+#include "ElementNames.hpp"
 #include "CloudyDataLocation.hpp"
 #include "UnitConverter.hpp"
 #include <fstream>
@@ -39,13 +40,15 @@ CloudyRadiativeCooling::CloudyRadiativeCooling() {
   const double nH2inv = 1. / (nH * nH);
 
 #ifdef HAS_HELIUM
-  const std::string cool_name = "RadLoss_MetalsOnly_Cloudy.rates";
-  const std::string emis_name = "Metals_Only_Ionising_Emissivity.rates";
-  const std::string cdf_name  = "Metals_Only_Ionising_Spectrum_CDF.dat";
+  std::cout << "Using Cloudy cooling rates for metals." << std::endl;
+  const std::string cool_name = "RadLoss_Metals_Only_Cloudy.rates";
+  const std::string emis_name = "Metals_Only_54.4eV_Ionising_Emissivity.rates";
+  const std::string cdf_name  = "Metals_Only_54.4eV_Ionising_Spectrum_CDF.dat";
 #else
+  std::cout << "Using Cloudy cooling rates for metals and helium." << std::endl;
   const std::string cool_name = "RadLoss_Metals_and_He_Only_Cloudy.rates";
-  const std::string emis_name = "Metals_and_He_Ionising_Emissivity.rates";
-  const std::string cdf_name  = "Metals_and_He_Ionising_Spectrum_CDF.dat";
+  const std::string emis_name = "Metals_and_He_54.4eV_Ionising_Emissivity.rates";
+  const std::string cdf_name  = "Metals_and_He_54.4eV_Ionising_Spectrum_CDF.dat";
 #endif
 
   // 1. Load Cooling Rates

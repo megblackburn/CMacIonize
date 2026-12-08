@@ -36,6 +36,9 @@
 #include <omp.h>
 #include <fstream>
 #include <vector>
+#ifdef HAVE_OPENMP
+#include <omp.h>
+#endif
 
 /**
  * @brief Statistical information about the photon packets and re-emission
@@ -82,9 +85,11 @@ private:
   std::vector< AtomicValue< uint32_t > > _outgoing_spectrum;
   std::array< std::vector< AtomicValue< uint32_t > >, PHOTONTYPE_NUMBER >
       _outgoing_spectra_by_type;
+  std::array< std::vector< AtomicValue< uint32_t > >, PHOTONTYPE_NUMBER >
+      _ingoing_spectra_by_type;
 
   const double min_frequency = 3.289e15;
-  const double max_frequency = 4. * min_frequency;
+  const double max_frequency = (284./13.6) * min_frequency;
   const double _bin_width = (max_frequency - min_frequency) / numbins;
 
   // Step-resolved global HDF5 histories (using uint32_t for HDF5Tools compatibility)
@@ -106,10 +111,11 @@ private:
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_escaped_ionizing_by_type;
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_escaped_nonionizing_by_type;
   std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_outgoing_spectra_by_type;
+  std::array< std::vector< uint32_t >, PHOTONTYPE_NUMBER > _history_ingoing_spectra_by_type;
 
   // Per-thread buffers for lock-free recording during photon traversal
   std::vector< std::vector< EscapedPhotonRecord > > _thread_escaped_catalogue;
-
+  
   // Snapshot buffers merged when saving the HDF5 snapshot (4 scalar arrays)
   std::vector< double > _snap_esc_source_index;
   std::vector< double > _snap_esc_photon_type;
@@ -118,11 +124,83 @@ private:
 
   uint_fast32_t _recorded_steps_count = 0;
 
+  struct alignas(64) ThreadPhotonCounters {
+    uint64_t num_abs = 0;
+    uint64_t num_escape = 0;
+    uint64_t num_escape_ionizing = 0;
+    uint64_t num_escape_nonionizing = 0;
+
+    uint64_t num_abs_by_type[PHOTONTYPE_NUMBER] = {0};
+    uint64_t num_escape_by_type[PHOTONTYPE_NUMBER] = {0};
+    uint64_t num_escape_ionizing_by_type[PHOTONTYPE_NUMBER] = {0};
+    uint64_t num_escape_nonionizing_by_type[PHOTONTYPE_NUMBER] = {0};
+
+    std::vector<uint64_t> scatter_histogram;
+    std::vector<uint64_t> ingoing_spectrum;
+    std::vector<uint64_t> outgoing_spectrum;
+    std::vector<uint64_t> ingoing_spectra_by_type[PHOTONTYPE_NUMBER];
+    std::vector<uint64_t> outgoing_spectra_by_type[PHOTONTYPE_NUMBER];
+
+    // Per-cell emitted packet counts for the 6 diffuse/shock channels
+    // Indexed as [cell_index * 6 + channel_idx]
+    std::vector<uint32_t> diffuse_emitted_counts;
+  };
+
+  std::vector<ThreadPhotonCounters> _thread_counters;
+  std::vector<uint32_t> _snap_diffuse_emitted_counts;
+
+  static inline int_fast32_t resolve_thread_id(const int_fast32_t thread_id) {
+    if (thread_id >= 0) return thread_id;
+#ifdef _OPENMP
+    return static_cast<int_fast32_t>(omp_get_thread_num());
+#else
+    return 0;
+#endif
+  }
 
 public:
 
 
+  /**
+   * @brief Resize and zero per-cell diffuse emission trackers for the current step.
+   */
+  inline void init_diffuse_cell_tracking(const size_t num_diffuse_cells) {
+    const size_t total_entries = num_diffuse_cells * 6;
+    _snap_diffuse_emitted_counts.assign(total_entries, 0);
+    for (auto &tc : _thread_counters) {
+      tc.diffuse_emitted_counts.assign(total_entries, 0);
+    }
+  }
+
+  /**
+   * @brief Lock-free per-thread tracker for which diffuse channel was sampled in a cell.
+   */
+  inline void record_diffuse_emission(const size_t cell_index,
+                                      const PhotonType ptype,
+                                      const int_fast32_t thread_id = -1) {
+    int ch = 0;
+    switch (ptype) {
+      case PHOTONTYPE_DIFFUSE_HI:      ch = 0; break; // H_rec
+      case PHOTONTYPE_DIFFUSE_HeI:     ch = 1; break; // He_rec
+      case PHOTONTYPE_SHOCK_METAL:     ch = 2; break; // CIE_Metal
+      case PHOTONTYPE_SHOCK_HeP_COLL:  ch = 3; break; // He+_coll
+      case PHOTONTYPE_SHOCK_He0_COLL:  ch = 4; break; // He0_coll
+      case PHOTONTYPE_SHOCK_FF:        ch = 5; break; // Bremsstrahlung
+      default: return; // Ignore non-diffuse stellar sources
+    }
+
+    const size_t tid = static_cast<size_t>(resolve_thread_id(thread_id));
+    auto &vec = _thread_counters[tid].diffuse_emitted_counts;
+    const size_t flat_idx = cell_index * 6 + static_cast<size_t>(ch);
+    if (flat_idx < vec.size()) {
+      ++vec[flat_idx];
+    }
+  }
+
   inline void record_and_reset_radiation_step() {
+    // Ensure all thread-local counters are reduced into master buffers first
+    reduce_thread_counters();
+
     _history_absorbed.push_back(_num_abs.value());
     _history_escaped.push_back(_num_escape.value());
     _history_escaped_ionizing.push_back(_num_escape_ionizing.value());
@@ -144,6 +222,8 @@ public:
       _history_ingoing_spectra.push_back(_ingoing_spectrum[i].value());
       _history_outgoing_spectra.push_back(_outgoing_spectrum[i].value());
       for (size_t t = 0; t < NUM_ACTIVE_CHANNELS; ++t) {
+        _history_ingoing_spectra_by_type[t].push_back(
+            _ingoing_spectra_by_type[t][i].value());
         _history_outgoing_spectra_by_type[t].push_back(
             _outgoing_spectra_by_type[t][i].value());
       }
@@ -151,10 +231,9 @@ public:
 
     ++_recorded_steps_count;
 
-    // Reset per-step atomic counters (leave _thread_escaped_catalogue intact until snapshot write)
+    // Reset per-step atomic counters (leave _thread_escaped_catalogue and _snap_diffuse_emitted_counts intact until snapshot write)
     reset_counters();
   }
-
 
   /**
    * @brief constructor
@@ -178,10 +257,34 @@ public:
             std::vector< AtomicValue< uint32_t > >(numbins),
             std::vector< AtomicValue< uint32_t > >(numbins),
             std::vector< AtomicValue< uint32_t > >(numbins)
+        }}, _ingoing_spectra_by_type{{
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins),
+            std::vector< AtomicValue< uint32_t > >(numbins)
         }} {
-    _thread_escaped_catalogue.resize(
-        static_cast< size_t >(std::max(1, omp_get_max_threads())));
+    const size_t n_threads =
+        static_cast< size_t >(std::max(1, omp_get_max_threads()));
+    _thread_escaped_catalogue.resize(n_threads);
 
+    // Initialize per-thread cache-aligned photon counters & spectrum histograms
+    const size_t n_scat = _scatter_histogram.size();
+    _thread_counters.resize(n_threads);
+    for (size_t tid = 0; tid < n_threads; ++tid) {
+      _thread_counters[tid].scatter_histogram.assign(n_scat, 0);
+      _thread_counters[tid].ingoing_spectrum.assign(numbins, 0);
+      _thread_counters[tid].outgoing_spectrum.assign(numbins, 0);
+      for (size_t t = 0; t < PHOTONTYPE_NUMBER; ++t) {
+        _thread_counters[tid].ingoing_spectra_by_type[t].assign(numbins, 0);
+        _thread_counters[tid].outgoing_spectra_by_type[t].assign(numbins, 0);
+      }
+      _thread_escaped_catalogue[tid].reserve(16384);
+    }
     for (uint_fast32_t i = 0; i < numbins; ++i) {
       _frequencies[i] =
           min_frequency + i * (max_frequency - min_frequency) /
@@ -191,7 +294,8 @@ public:
     reset_counters();
   }
 
-  /**
+
+    /**
    * @brief parameter file constructor
    *
    * These are the parameters that are used by this function:
@@ -203,13 +307,14 @@ public:
             "PhotonPacketStatistics:maximum number of scatters", 5),
             params.get_value< uint_fast32_t >(
             "PhotonPacketStatistics:track source index", 0)) {}
+
   /**
    * @brief function that implements photon absorption termination
    *
-   * @param packet photon packet retrieved to be terminated
+   * @param dense true if absorbed in dense gas, false if absorbed in diffuse gas
    */
   inline void absorb_photon(bool dense) {
-    if (dense){
+    if (dense) {
       _num_abs_dens.pre_increment();
     } else {
       _num_abs_dif.pre_increment();
@@ -217,93 +322,97 @@ public:
   }
 
   inline void absorb_photon_dust() {
-      _num_abs_dust.pre_increment();
+    _num_abs_dust.pre_increment();
   }
 
-
-  inline void injected_photon(const PhotonPacket &packet) {
-    double photon_energy = packet.get_energy();
+  inline void injected_photon(const PhotonPacket &packet,
+                              const int_fast32_t thread_id = -1) {
+    const double photon_energy = packet.get_energy();
     if (photon_energy >= min_frequency && photon_energy < max_frequency) {
-      // Determine the bin index for this energy
-      uint_fast32_t bin_index = static_cast<uint_fast32_t>((photon_energy - min_frequency) / _bin_width);
-      // Increment the count in the corresponding bin
-      _ingoing_spectrum[bin_index].pre_increment();
+      const uint_fast32_t bin_index =
+          static_cast<uint_fast32_t>((photon_energy - min_frequency) / _bin_width);
+      const size_t tid = static_cast<size_t>(resolve_thread_id(thread_id));
+      auto &tc = _thread_counters[tid];
+
+      ++tc.ingoing_spectrum[bin_index];
+      const size_t t = static_cast<size_t>(packet.get_type());
+      if (t < PHOTONTYPE_NUMBER) {
+        ++tc.ingoing_spectra_by_type[t][bin_index];
+      }
     }
   }
 
-  inline uint_fast32_t get_tracked_source() {return _track_source_num;}
+  inline uint_fast32_t get_tracked_source() const { return _track_source_num; }
 
-/**
-   * @brief Unified photon absorption tracker indexed by PhotonType.
+  /**
+   * @brief Lock-free per-thread photon absorption tracker.
    */
-  inline void absorb_photon(const PhotonPacket &packet) {
-    _num_abs.pre_increment();
-    const size_t scatter_counter = packet.get_scatter_counter();
-    _scatter_histogram[std::min(scatter_counter, _scatter_histogram.size() - 1)]
-        .pre_increment();
+  inline void absorb_photon(const PhotonPacket &packet,
+                            const int_fast32_t thread_id = -1) {
+    const size_t tid = static_cast<size_t>(resolve_thread_id(thread_id));
+    auto &tc = _thread_counters[tid];
 
-    const size_t t = static_cast< size_t >(packet.get_type());
+    ++tc.num_abs;
+    const size_t scatter_idx =
+        std::min(packet.get_scatter_counter(), tc.scatter_histogram.size() - 1);
+    ++tc.scatter_histogram[scatter_idx];
+
+    const size_t t = static_cast<size_t>(packet.get_type());
     if (t < PHOTONTYPE_NUMBER) {
-      _num_abs_by_type[t].pre_increment();
+      ++tc.num_abs_by_type[t];
     }
   }
 
   /**
-   * @brief Unified photon escape tracker indexed by PhotonType, plus
-   *        lock-free per-thread escaping photon catalogue recording.
-   *
-   * @param packet Escaping photon packet (carries type, source_index, energy, scatter_counter).
-   * @param thread_id Worker thread ID for lock-free vector append.
+   * @brief Lock-free per-thread photon escape tracker + escaping catalogue append.
    */
   inline void escape_photon(const PhotonPacket &packet,
-                            const int_fast32_t thread_id) {
-    _num_escape.pre_increment();
+                            const int_fast32_t thread_id = -1) {
+    const size_t tid = static_cast<size_t>(resolve_thread_id(thread_id));
+    auto &tc = _thread_counters[tid];
 
+    ++tc.num_escape;
     const size_t scatter_counter = packet.get_scatter_counter();
-    _scatter_histogram[std::min(scatter_counter, _scatter_histogram.size() - 1)]
-        .pre_increment();
+    const size_t scatter_idx =
+        std::min(scatter_counter, tc.scatter_histogram.size() - 1);
+    ++tc.scatter_histogram[scatter_idx];
 
     const double photon_energy = packet.get_energy();
-    const size_t t = static_cast< size_t >(packet.get_type());
+    const size_t t = static_cast<size_t>(packet.get_type());
 
     if (t < PHOTONTYPE_NUMBER) {
-      _num_escape_by_type[t].pre_increment();
+      ++tc.num_escape_by_type[t];
     }
 
     if (photon_energy >= min_frequency) {
-      _num_escape_ionizing.pre_increment();
+      ++tc.num_escape_ionizing;
       if (t < PHOTONTYPE_NUMBER) {
-        _num_escape_ionizing_by_type[t].pre_increment();
+        ++tc.num_escape_ionizing_by_type[t];
       }
 
       if (photon_energy < max_frequency) {
         const uint_fast32_t bin_index =
-            static_cast< uint_fast32_t >((photon_energy - min_frequency) / _bin_width);
-        _outgoing_spectrum[bin_index].pre_increment();
+            static_cast<uint_fast32_t>((photon_energy - min_frequency) / _bin_width);
+        ++tc.outgoing_spectrum[bin_index];
         if (t < PHOTONTYPE_NUMBER) {
-          _outgoing_spectra_by_type[t][bin_index].pre_increment();
+          ++tc.outgoing_spectra_by_type[t][bin_index];
         }
       }
     } else {
-      _num_escape_nonionizing.pre_increment();
+      ++tc.num_escape_nonionizing;
       if (t < PHOTONTYPE_NUMBER) {
-        _num_escape_nonionizing_by_type[t].pre_increment();
+        ++tc.num_escape_nonionizing_by_type[t];
       }
     }
 
-    // Record escaping packet info into this thread's lock-free catalogue
-    if (thread_id >= 0 &&
-        static_cast< size_t >(thread_id) < _thread_escaped_catalogue.size()) {
-      EscapedPhotonRecord rec;
-      rec.source_index  = static_cast< double >(packet.get_source_index());
-      rec.photon_type   = static_cast< double >(packet.get_type());
-      rec.frequency     = photon_energy;
-      rec.scatter_count = static_cast< double >(scatter_counter);
-      _thread_escaped_catalogue[thread_id].push_back(rec);
+    if (tid < _thread_escaped_catalogue.size()) {
+      _thread_escaped_catalogue[tid].push_back(EscapedPhotonRecord{
+          static_cast<double>(packet.get_source_index()),
+          static_cast<double>(packet.get_type()),
+          photon_energy,
+          static_cast<double>(scatter_counter)});
     }
   }
-
-
 
 
   inline void reemit_H_photon() {
@@ -313,7 +422,6 @@ public:
   inline void reemit_He_photon() {
     _num_reemitted_He.pre_increment();
   }
-
 
   inline uint_fast32_t get_num_escaped() { return _num_escape.value(); }
   inline uint_fast32_t get_num_escaped_ionizing() { return _num_escape_ionizing.value(); }
@@ -362,6 +470,7 @@ public:
       _num_escape_nonionizing_by_type[t].set(0);
       for (uint_fast32_t i = 0; i < numbins; ++i) {
         _outgoing_spectra_by_type[t][i].set(0);
+        _ingoing_spectra_by_type[t][i].set(0);
       }
     }
 
@@ -375,47 +484,128 @@ public:
     }
   }
 
-
-
-
   /**
    * @brief function that outputs re-emission statistics of photons
    */
   inline void print_stats() {
-// histogram thing
-  {
-    std::ofstream output_stats("photon_statistics.txt");
-    output_stats << "# Scattering statistics for photons\n";
-    output_stats << "# Nscatter\t BinCount  \n";
-    for (uint_fast32_t i = 0; i < _scatter_histogram.size(); i++) {
-      output_stats << i << "\t" << _scatter_histogram[i].value() << "\n";
+    // histogram thing
+    {
+      std::ofstream output_stats("photon_statistics.txt");
+      output_stats << "# Scattering statistics for photons\n";
+      output_stats << "# Nscatter\t BinCount  \n";
+      for (uint_fast32_t i = 0; i < _scatter_histogram.size(); i++) {
+        output_stats << i << "\t" << _scatter_histogram[i].value() << "\n";
+      }
+    }
+    // outgoing spectrum
+    {
+      std::ofstream output_stats("leaking_spectrum.txt");
+      output_stats << "# Frequency\t Spectrum \n";
+      for (uint_fast32_t i = 0; i < _frequencies.size(); i++) {
+        output_stats << _frequencies[i] << "\t" << _outgoing_spectrum[i].value() << "\n";
+      }
+    }
+    // ingoing spectrum
+    {
+      std::ofstream output_stats("input_spectrum.txt");
+      output_stats << "# Frequency\t Spectrum \n";
+      for (uint_fast32_t i = 0; i < _frequencies.size(); i++) {
+        output_stats << _frequencies[i] << "\t" << _ingoing_spectrum[i].value() << "\n";
+      }
     }
   }
-// outgoing spectrum
-  {
-    std::ofstream output_stats("leaking_spectrum.txt");
-    output_stats << "# Frequency\t Spectrum \n";
-    for (uint_fast32_t i = 0; i < _frequencies.size(); i++) {
-      output_stats << _frequencies[i] << "\t" << _outgoing_spectrum[i].value() << "\n";
-    }
-  }  
-//ingoing spectrum
-  {
-    std::ofstream output_stats("input_spectrum.txt");
-    output_stats << "# Frequency\t Spectrum \n";
-    for (uint_fast32_t i = 0; i < _frequencies.size(); i++) {
-      output_stats << _frequencies[i] << "\t" << _ingoing_spectrum[i].value() << "\n";
+
+  /**
+   * @brief Sum all thread-local photon counters and per-cell diffuse emission
+   *        counts into master snapshot buffers, then zero thread-local arrays.
+   */
+  inline void reduce_thread_counters() {
+    for (auto &tc : _thread_counters) {
+      if (tc.num_abs > 0) {
+        _num_abs.set(_num_abs.value() + static_cast< uint32_t >(tc.num_abs));
+        tc.num_abs = 0;
+      }
+      if (tc.num_escape > 0) {
+        _num_escape.set(_num_escape.value() + static_cast< uint32_t >(tc.num_escape));
+        tc.num_escape = 0;
+      }
+      if (tc.num_escape_ionizing > 0) {
+        _num_escape_ionizing.set(_num_escape_ionizing.value() + static_cast< uint32_t >(tc.num_escape_ionizing));
+        tc.num_escape_ionizing = 0;
+      }
+      if (tc.num_escape_nonionizing > 0) {
+        _num_escape_nonionizing.set(_num_escape_nonionizing.value() + static_cast< uint32_t >(tc.num_escape_nonionizing));
+        tc.num_escape_nonionizing = 0;
+      }
+
+      for (size_t i = 0; i < tc.scatter_histogram.size(); ++i) {
+        if (tc.scatter_histogram[i] > 0) {
+          _scatter_histogram[i].set(_scatter_histogram[i].value() + tc.scatter_histogram[i]);
+          tc.scatter_histogram[i] = 0;
+        }
+      }
+      for (size_t b = 0; b < tc.ingoing_spectrum.size(); ++b) {
+        if (tc.ingoing_spectrum[b] > 0) {
+          _ingoing_spectrum[b].set(_ingoing_spectrum[b].value() + static_cast< uint32_t >(tc.ingoing_spectrum[b]));
+          tc.ingoing_spectrum[b] = 0;
+        }
+        if (tc.outgoing_spectrum[b] > 0) {
+          _outgoing_spectrum[b].set(_outgoing_spectrum[b].value() + static_cast< uint32_t >(tc.outgoing_spectrum[b]));
+          tc.outgoing_spectrum[b] = 0;
+        }
+      }
+      for (size_t t = 0; t < PHOTONTYPE_NUMBER; ++t) {
+        if (tc.num_abs_by_type[t] > 0) {
+          _num_abs_by_type[t].set(_num_abs_by_type[t].value() + static_cast< uint32_t >(tc.num_abs_by_type[t]));
+          tc.num_abs_by_type[t] = 0;
+        }
+        if (tc.num_escape_by_type[t] > 0) {
+          _num_escape_by_type[t].set(_num_escape_by_type[t].value() + static_cast< uint32_t >(tc.num_escape_by_type[t]));
+          tc.num_escape_by_type[t] = 0;
+        }
+        if (tc.num_escape_ionizing_by_type[t] > 0) {
+          _num_escape_ionizing_by_type[t].set(_num_escape_ionizing_by_type[t].value() + static_cast< uint32_t >(tc.num_escape_ionizing_by_type[t]));
+          tc.num_escape_ionizing_by_type[t] = 0;
+        }
+        if (tc.num_escape_nonionizing_by_type[t] > 0) {
+          _num_escape_nonionizing_by_type[t].set(_num_escape_nonionizing_by_type[t].value() + static_cast< uint32_t >(tc.num_escape_nonionizing_by_type[t]));
+          tc.num_escape_nonionizing_by_type[t] = 0;
+        }
+
+        for (size_t b = 0; b < tc.ingoing_spectra_by_type[t].size(); ++b) {
+          if (tc.ingoing_spectra_by_type[t][b] > 0) {
+            _ingoing_spectra_by_type[t][b].set(_ingoing_spectra_by_type[t][b].value() + static_cast< uint32_t >(tc.ingoing_spectra_by_type[t][b]));
+            tc.ingoing_spectra_by_type[t][b] = 0;
+          }
+          if (tc.outgoing_spectra_by_type[t][b] > 0) {
+            _outgoing_spectra_by_type[t][b].set(_outgoing_spectra_by_type[t][b].value() + static_cast< uint32_t >(tc.outgoing_spectra_by_type[t][b]));
+            tc.outgoing_spectra_by_type[t][b] = 0;
+          }
+        }
+      }
+
+      // Reduce per-cell emitted diffuse channel counts
+      const size_t n_diff = std::min(tc.diffuse_emitted_counts.size(),
+                                     _snap_diffuse_emitted_counts.size());
+      for (size_t i = 0; i < n_diff; ++i) {
+        if (tc.diffuse_emitted_counts[i] > 0) {
+          _snap_diffuse_emitted_counts[i] += tc.diffuse_emitted_counts[i];
+          tc.diffuse_emitted_counts[i] = 0;
+        }
+      }
     }
   }
 
-}
 
 
-inline void write_snapshot_photon_statistics(const std::string &filename) {
+  inline void write_snapshot_photon_statistics(const std::string &filename) {
 #ifdef HAVE_HDF5
     if (filename.empty()) {
       return;
     }
+
+    // Ensure any remaining thread-local counters are reduced before writing
+    reduce_thread_counters();
 
     HDF5Tools::HDF5File file =
         HDF5Tools::open_file(filename, HDF5Tools::HDF5FILEMODE_APPEND);
@@ -471,6 +661,7 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
         _history_outgoing_spectra.push_back(0);
         for (size_t t = 0; t < NUM_ACTIVE_CHANNELS; ++t) {
           _history_outgoing_spectra_by_type[t].push_back(0);
+          _history_ingoing_spectra_by_type[t].push_back(0);
         }
       }
     }
@@ -502,6 +693,22 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
           photon_stats, "HistoryEscapedNonIonizing_" + channel_names[t], _history_escaped_nonionizing_by_type[t]);
       HDF5Tools::write_dataset< uint32_t >(
           photon_stats, "HistoryOutgoingSpectrum_" + channel_names[t], _history_outgoing_spectra_by_type[t]);
+      HDF5Tools::write_dataset< uint32_t >(
+          photon_stats, "HistoryIngoingSpectrum_" + channel_names[t], _history_ingoing_spectra_by_type[t]);
+    }
+
+    // Write per-cell diffuse emitted packet counts (flattened [N_cells * 6])
+    if (!_snap_diffuse_emitted_counts.empty()) {
+      uint32_t num_diffuse_cells =
+          static_cast< uint32_t >(_snap_diffuse_emitted_counts.size() / 6);
+      std::string diffuse_legend =
+          "0:H_rec, 1:He_rec, 2:CIE_Metal, 3:He+_coll, 4:He0_coll, 5:Bremsstrahlung";
+      HDF5Tools::write_attribute< uint32_t >(
+          photon_stats, "NumDiffuseTrackedCells", num_diffuse_cells);
+      HDF5Tools::write_attribute< std::string >(
+          photon_stats, "DiffuseEmittedChannelLegend", diffuse_legend);
+      HDF5Tools::write_dataset< uint32_t >(
+          photon_stats, "DiffuseEmittedChannelCounts", _snap_diffuse_emitted_counts);
     }
 
     HDF5Tools::close_group(photon_stats);
@@ -568,20 +775,20 @@ inline void write_snapshot_photon_statistics(const std::string &filename) {
       _history_escaped_ionizing_by_type[t].clear();
       _history_escaped_nonionizing_by_type[t].clear();
       _history_outgoing_spectra_by_type[t].clear();
+      _history_ingoing_spectra_by_type[t].clear();
     }
 
     _snap_esc_source_index.clear();
     _snap_esc_photon_type.clear();
     _snap_esc_frequency.clear();
     _snap_esc_scatter_count.clear();
+    _snap_diffuse_emitted_counts.clear();
 
     _recorded_steps_count = 0;
 #else
     (void)filename;
 #endif
   }
-
-
 
 
 };

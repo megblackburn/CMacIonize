@@ -538,11 +538,15 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
             std::pow(1.0 + std::pow(lam_H / 0.541, 0.502), 2.697);
     }
 
+    double Lhep = 0.;
+    double Lhepp = 0.;
+    double loss_Hep_coll_ex = 0.;
+    double loss_He0_coll_ex = 0.;
   #ifdef HAS_HELIUM
     // He+ Recombination:
     const double hepp = std::max(0.0, 1.0 - he0 - hep);
     const double nenhepp = ne * hepp * n * AHe;
-    double Lhep = 1.55e-39 * nenhep * std::pow(temp, 0.3647);
+    Lhep = 1.55e-39 * nenhep * std::pow(temp, 0.3647);
 
     if (diffuse_field_present) {
       const double T4 = temp * 1.e-4;
@@ -556,7 +560,7 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
     // He++ Recombination:
     // always case B as no recombination emission tracked
     const double T_hepp = 0.25 * temp;
-    const double Lhepp = 4.0 * 2.85e-40 * nenhepp * std::sqrt(T_hepp) *
+    Lhepp = 4.0 * 2.85e-40 * nenhepp * std::sqrt(T_hepp) *
                           (5.914 - 0.5 * std::log(T_hepp) + 0.01184 * std::cbrt(T_hepp));
 
     // He+ & He0 collisional excitation cooling (Black (1981) & Cen (1992))
@@ -565,8 +569,8 @@ void TemperatureCalculator::compute_cooling_and_heating_balance(
                                   std::exp(-473638.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
     const double lambda_He0 = 9.38e-35 * sqrtT *
                               std::exp(-285335.0 / temp) / (1.0 + std::sqrt(temp * 1.e-5));
-    const double loss_Hep_coll_ex = lambda_Heplus * ne * (hep * n * AHe);
-    const double loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
+    loss_Hep_coll_ex = lambda_Heplus * ne * (hep * n * AHe);
+    loss_He0_coll_ex = lambda_He0 * ne * (he0 * n * AHe);
    
     #endif
 
@@ -1116,12 +1120,9 @@ void TemperatureCalculator::calculate_temperature(
 #ifdef DO_OUTPUT_PHOTOIONIZATION_RATES
   // set the mean intensity values to the actual physical values
     // set the mean intensity values to the values in correct physical units
-  ionization_variables.set_mean_intensity(ION_H_n, jH);
-#ifdef HAS_HELIUM
-  ionization_variables.set_mean_intensity(ION_He_n, jHe);
-#endif
-  for (int_fast32_t ion = 0; ion < 13; ++ion) {
-    ionization_variables.set_mean_intensity(ion, j[ion]);
+  for (int_fast32_t ion = 0; ion < NUMBER_OF_IONNAMES; ++ion) {
+    ionization_variables.set_mean_intensity(
+        ion, jfac * ionization_variables.get_mean_intensity(ion));
   }
 #endif
 

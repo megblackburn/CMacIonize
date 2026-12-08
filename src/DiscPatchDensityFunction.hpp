@@ -285,6 +285,10 @@ public:
     values.set_number_density(number_density);
     values.set_temperature(_temperature);
     values.set_ionic_fraction(ION_H_n, _neutral_fraction);
+    #ifdef HAS_HELIUM
+        values.set_ionic_fraction(ION_He_n, _neutral_fraction);
+        values.set_ionic_fraction(ION_He_p1, 1.0 - _neutral_fraction);
+    #endif
 
     if (_trace_initial_neutral_flag == true){
         if (values.get_temperature() <= _temperature_to_trace){

@@ -176,10 +176,40 @@ public:
     values.set_dust_gas_ratio(_dust_to_gas);
     values.set_fraction_silicates(_fraction_silicates);
 
+    const double ion_frac = 1.0 - _neutral_fraction_H;
+    (void)ion_frac;
+
 #ifdef HAS_HELIUM
-    values.set_ionic_fraction(ION_He_n, 0.999);
-    values.set_ionic_fraction(ION_He_p1, 0.001);
+    values.set_ionic_fraction(ION_He_n, _neutral_fraction_H);
+    values.set_ionic_fraction(ION_He_p1, ion_frac);
 #endif
+#ifdef HAS_CARBON
+    values.set_ionic_fraction(ION_C_p1, 0.999);
+    values.set_ionic_fraction(ION_C_p2, 0.001);
+#endif
+#ifdef HAS_NITROGEN
+    values.set_ionic_fraction(ION_N_n, _neutral_fraction_H);
+    values.set_ionic_fraction(ION_N_p1, ion_frac);
+    values.set_ionic_fraction(ION_N_p2, 0.0);
+#endif
+#ifdef HAS_OXYGEN
+    values.set_ionic_fraction(ION_O_n, _neutral_fraction_H);
+    values.set_ionic_fraction(ION_O_p1, ion_frac);
+    values.set_ionic_fraction(ION_O_p2, 0.0);
+    values.set_ionic_fraction(ION_O_p3, 0.0);
+#endif
+#ifdef HAS_NEON
+    values.set_ionic_fraction(ION_Ne_n, _neutral_fraction_H);
+    values.set_ionic_fraction(ION_Ne_p1, ion_frac);
+    values.set_ionic_fraction(ION_Ne_p2, 0.0);
+    values.set_ionic_fraction(ION_Ne_p3, 0.0);
+#endif
+#ifdef HAS_SULPHUR
+    values.set_ionic_fraction(ION_S_p1, 0.999);
+    values.set_ionic_fraction(ION_S_p2, 0.001);
+    values.set_ionic_fraction(ION_S_p3, 0.0);
+#endif
+
 
     return values;
   }
