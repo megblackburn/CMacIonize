@@ -80,87 +80,131 @@ private:
   }
 
 
-  double find_stromgren_radius(const RecombinationRates &recombination_rates, double cell_number_density, double source_ionizing_luminosity, double temperature, double source_age, double sound_speed){
-
-    double alpha_B = recombination_rates.get_recombination_rate(ION_H_n, temperature);
-    double recombination_time = 1.0/(alpha_B * cell_number_density);
-
-    double R_ST = std::pow((3.0 * source_ionizing_luminosity)/(4.0 * M_PI * alpha_B * std::pow(cell_number_density, 2.0)), 1.0/3.0);
-
-
-    // radiation phase of the stromgren volume
-    double R_ST_rad_phase = R_ST * std::pow((1 - std::exp(-source_age/recombination_time)), 1.0/3.0);
-
-    double transition_threshold = 3.5 * recombination_time; // time at which radius is 0.99 R_ST
-
-    // D-type expansion phase of the stromgren volume
-    if (source_age >= transition_threshold) {
-      R_ST = R_ST * std::pow(1.0 + (7./4.) * ((sound_speed * (source_age - transition_threshold) /R_ST)), 4.0/7.0);
-    } else {
-      R_ST = R_ST_rad_phase;
-    }
-
-    return R_ST;
-
+double find_stromgren_radius(const RecombinationRates &recombination_rates,
+                             double cell_number_density,
+                             double source_ionizing_luminosity,
+                             double ionized_temperature, double source_age,
+                             double ionized_sound_speed) {
+  if (cell_number_density <= 0.0 || source_ionizing_luminosity <= 0.0 ||
+      source_age <= 0.0) {
+    return 0.0;
   }
 
-  double get_luminosity_adjust(const RecombinationRates &recombination_rates, const CrossSections &cross_sections, const HydroVariables &state, double cell_number_density, double source_ionizing_luminosity, double temperature, double source_age, double cell_neutral_fraction, double cell_dx, double cell_volume) {
-
-    double mean_molecular_mass = get_mean_particle_mass(cell_neutral_fraction);
-
-    const double dvxdx = state.primitive_gradients(1).x();
-    const double dvxdy = state.primitive_gradients(1).y();
-    const double dvxdz = state.primitive_gradients(1).z();
-
-    const double dvydx = state.primitive_gradients(2).x();
-    const double dvydy = state.primitive_gradients(2).y();
-    const double dvydz = state.primitive_gradients(2).z();
-
-    const double dvzdx = state.primitive_gradients(3).x();
-    const double dvzdy = state.primitive_gradients(3).y();
-    const double dvzdz = state.primitive_gradients(3).z(); 
-
-    double velocity_dispersion = cell_dx * std::sqrt(1.0/3.0 * 
-                      (dvxdx*dvxdx + dvxdy*dvxdy + dvxdz*dvxdz + 
-                        dvydx*dvydx + dvydy*dvydy + dvydz*dvydz +
-                        dvzdx*dvzdx + dvzdy*dvzdy + dvzdz*dvzdz));  
-                        
-
-    double sound_speed = std::sqrt(PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN) * temperature * _gamma / mean_molecular_mass);
-
-    double b = 0.35; // proportionality constant: Li et al. 2003, Federrath et al. 2008 - pure hydro sims 
-
-    double Mach = velocity_dispersion/sound_speed;
-    double turbulence_factor = std::sqrt(std::log(1.0 + b*b * Mach*Mach));
-
-    double R_ST = find_stromgren_radius(recombination_rates,cell_number_density, source_ionizing_luminosity, temperature, source_age, sound_speed);
-
-    double cross_section = cross_sections.get_cross_section(ION_H_n, 3.28847e15); // cross section for H at 13.6 eV
-
-    double critical_density = 1 / (cross_section * R_ST);
-
-    double density_threshold = std::log(critical_density/cell_number_density);
-
-    double minimum_escape_frac;
-    if (turbulence_factor != 0.0) {
-      minimum_escape_frac = 0.5 * ( 1. + std::erf((density_threshold + (turbulence_factor*turbulence_factor/2.))/(std::sqrt(2.0) * turbulence_factor)));
-    } else {
-      minimum_escape_frac = 0.0;
-    }
-    double ionized_volume = 4./3. * M_PI * std::pow(R_ST, 3.0);
-    double ionized_fraction = ionized_volume / cell_volume;       
-
-    double escape_scale_factor;
-    if (minimum_escape_frac <= 1.0) {
-      escape_scale_factor = 1./(1. - minimum_escape_frac);
-    } else {
-       escape_scale_factor = 1.0;
-    }
-    
-    double luminosity_adjust_factor = 1.0 - std::exp(-ionized_fraction * escape_scale_factor);
-
-    return luminosity_adjust_factor;
+  const double safe_temp = std::max(ionized_temperature, 1000.0);
+  const double alpha_B =
+      recombination_rates.get_recombination_rate(ION_H_n, safe_temp);
+  if (alpha_B <= 0.0) {
+    return 0.0;
   }
+
+  const double recombination_time = 1.0 / (alpha_B * cell_number_density);
+  double R_ST = std::cbrt((3.0 * source_ionizing_luminosity) /
+                          (4.0 * M_PI * alpha_B * cell_number_density *
+                           cell_number_density));
+
+  const double exp_arg = std::min(source_age / recombination_time, 100.0);
+  const double rad_fac = std::max(0.0, 1.0 - std::exp(-exp_arg));
+  const double R_ST_rad_phase = R_ST * std::cbrt(rad_fac);
+
+  const double transition_threshold = 3.5 * recombination_time;
+  const double eta_D = 0.7;  // Radiative shell inertia factor during D-type expansion
+
+  if (source_age >= transition_threshold && R_ST > 0.0) {
+    const double d_fac =
+        1.0 + (7.0 / 4.0) *
+                  (eta_D * ionized_sound_speed *
+                   (source_age - transition_threshold) / R_ST);
+    R_ST = R_ST * std::pow(std::max(1.0, d_fac), 4.0 / 7.0);
+  } else {
+    R_ST = R_ST_rad_phase;
+  }
+
+  return std::isfinite(R_ST) ? R_ST : 0.0;
+}
+
+double get_luminosity_adjust(const RecombinationRates &recombination_rates,
+                             const CrossSections &cross_sections,
+                             const HydroVariables &state,
+                             double cell_number_density,
+                             double source_ionizing_luminosity,
+                             double temperature, double source_age,
+                             double cell_neutral_fraction, double cell_dx,
+                             double cell_volume) {
+  if (cell_number_density <= 0.0 || cell_volume <= 0.0 ||
+      source_ionizing_luminosity <= 0.0 || source_age <= 0.0) {
+    return 0.0;
+  }
+
+  const double k_B =
+      PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
+
+  // 1. Ambient sound speed & velocity dispersion for subgrid turbulent PDF width
+  const double safe_temp = std::max(temperature, 10.0);
+  const double safe_xH = std::min(1.0, std::max(0.0, cell_neutral_fraction));
+  const double ambient_mass = get_mean_particle_mass(safe_xH);
+  const double ambient_cs =
+      std::sqrt(k_B * safe_temp * _gamma / ambient_mass);
+
+  const double dvxdx = state.primitive_gradients(1).x();
+  const double dvxdy = state.primitive_gradients(1).y();
+  const double dvxdz = state.primitive_gradients(1).z();
+  const double dvydx = state.primitive_gradients(2).x();
+  const double dvydy = state.primitive_gradients(2).y();
+  const double dvydz = state.primitive_gradients(2).z();
+  const double dvzdx = state.primitive_gradients(3).x();
+  const double dvzdy = state.primitive_gradients(3).y();
+  const double dvzdz = state.primitive_gradients(3).z();
+
+  const double velocity_dispersion =
+      cell_dx * std::sqrt((1.0 / 3.0) *
+                          (dvxdx * dvxdx + dvxdy * dvxdy + dvxdz * dvxdz +
+                           dvydx * dvydx + dvydy * dvydy + dvydz * dvydz +
+                           dvzdx * dvzdx + dvzdy * dvzdy + dvzdz * dvzdz));
+
+  const double b = 0.35;
+  const double Mach =
+      (ambient_cs > 0.0) ? (velocity_dispersion / ambient_cs) : 0.0;
+  const double sigma_s =
+      std::sqrt(std::max(0.0, std::log(1.0 + b * b * Mach * Mach)));
+
+  // 2. Ionized interior gas state (T_ion ~ 10^4 K) for Stromgren & Spitzer expansion
+  const double T_ion = std::max(safe_temp, 1.0e4);
+  const double ion_cs =
+      std::sqrt(k_B * T_ion * _gamma / get_mean_particle_mass(0.0));
+
+  const double R_ST = find_stromgren_radius(
+      recombination_rates, cell_number_density, source_ionizing_luminosity,
+      T_ion, source_age, ion_cs);
+
+  if (!(R_ST > 0.0)) {
+    return 0.0;
+  }
+
+  // 3. Lognormal turbulent channel escape across the host-cell boundary (R_cell)
+  const double R_cell = std::cbrt((3.0 * cell_volume) / (4.0 * M_PI));
+  double f_turb = 0.0;
+  if (sigma_s > 1.0e-8) {
+    const double log_ncrit_n0 = 1.5 * std::log(R_ST / R_cell);
+    const double erf_arg =
+        (log_ncrit_n0 + 0.5 * sigma_s * sigma_s) / (std::sqrt(2.0) * sigma_s);
+    f_turb = 0.5 * (1.0 + std::erf(erf_arg));
+  }
+
+  // 4. Gradual D-phase volume saturation against R_res = 1.25 * dx (~2.5-cell diameter)
+  //    Keeps f_adj suppressed when R_ST < R_cell, ~0.65-0.90 during early D-phase,
+  //    and -> 1.0 once R_ST >= 2.2 * dx.
+  const double R_res = 1.25 * cell_dx;
+  const double vol_ratio = (R_ST * R_ST * R_ST) / (R_res * R_res * R_res);
+  const double f_vol = 1.0 - std::exp(-std::min(vol_ratio, 100.0));
+
+  const double luminosity_adjust_factor =
+      f_turb + (1.0 - f_turb) * f_vol;
+
+  return std::isfinite(luminosity_adjust_factor)
+             ? std::min(1.0, std::max(0.0, luminosity_adjust_factor))
+             : 0.0;
+}
+
 
 
 public:
@@ -184,6 +228,7 @@ public:
           " m], x velocity ", _velocity, " m/s with luminosity ", _luminosity, " s^-1.");
     }
     _initial_luminosity = _luminosity;
+    
   }
 
   /**
@@ -245,6 +290,70 @@ public:
   virtual double get_total_luminosity() const { 
     return _luminosity;
   }
+
+  virtual void write_snapshot_metadata(const std::string &filename,
+                                       const double simulation_time) override {
+#ifdef HAVE_HDF5
+    if (filename.empty()) {
+      return;
+    }
+
+    HDF5Tools::HDF5File file =
+        HDF5Tools::open_file(filename, HDF5Tools::HDF5FILEMODE_APPEND);
+
+    HDF5Tools::HDF5Group sources =
+        HDF5Tools::create_group(file, "PhotonSources");
+
+    const bool has_source = (_luminosity > 0.0 || _initial_luminosity > 0.0);
+    uint32_t number_of_sources = has_source ? 1 : 0;
+    double snapshot_time = simulation_time;
+    double actual_lum = _initial_luminosity;
+    double escaping_lum = _luminosity;
+
+    std::string coordinate_units = "m";
+    std::string luminosity_units = "s^-1";
+    std::string age_units = "s";
+
+    HDF5Tools::write_attribute< uint32_t >(
+        sources, "NumberOfSources", number_of_sources);
+    HDF5Tools::write_attribute< double >(
+        sources, "SimulationTime", snapshot_time);
+    HDF5Tools::write_attribute< double >(
+        sources, "TotalStellarLuminosity", actual_lum);
+    HDF5Tools::write_attribute< double >(
+        sources, "TotalEscapingLuminosity", escaping_lum);
+    HDF5Tools::write_attribute< std::string >(
+        sources, "CoordinateUnits", coordinate_units);
+    HDF5Tools::write_attribute< std::string >(
+        sources, "IonizingLuminosityUnits", luminosity_units);
+    HDF5Tools::write_attribute< std::string >(
+        sources, "AgeUnits", age_units);
+
+    if (has_source) {
+      std::vector< CoordinateVector<> > pos_vec = {_position};
+      std::vector< double > lum_vec = {actual_lum};
+      std::vector< double > esc_lum_vec = {escaping_lum};
+      std::vector< double > age_vec = {source_age};
+
+      HDF5Tools::write_dataset< CoordinateVector<> >(
+          sources, "Coordinates", pos_vec);
+      HDF5Tools::write_dataset< double >(
+          sources, "IonizingLuminosity", lum_vec);
+      HDF5Tools::write_dataset< double >(
+          sources, "EscapingIonizingLuminosity", esc_lum_vec);
+      HDF5Tools::write_dataset< double >(
+          sources, "Age", age_vec);
+    }
+
+    HDF5Tools::close_group(sources);
+    HDF5Tools::close_file(file);
+#else
+    (void)filename;
+    (void)simulation_time;
+#endif
+  }
+
+
 
 
   virtual void float_sources(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, double timestep) {

@@ -160,10 +160,13 @@ void CMacIonizeSnapshotDensityFunction::initialize() {
     type = "TaskBased";
   }
   CoordinateVector< uint_fast32_t > numsubgrid;
-  if (type == "TaskBased") {
+ // CoordinateVector< uint_fast32_t > numsubgrid(0, 0, 0);
+  if (parameters.has_value("DensitySubGridCreator:number of subgrids")) {
     numsubgrid = parameters.get_value< CoordinateVector< uint_fast32_t > >(
         "DensitySubGridCreator:number of subgrids");
   }
+  const bool use_subgrid_layout = (type == "TaskBased") || (numsubgrid.x() > 0);
+
 
   HDF5Tools::close_group(group);
 
@@ -209,7 +212,7 @@ void CMacIonizeSnapshotDensityFunction::initialize() {
   }
 
   std::vector< CoordinateVector<> > cell_midpoints;
-  if (type != "TaskBased") {
+  if (!use_subgrid_layout){
     cell_midpoints =
         HDF5Tools::read_dataset< CoordinateVector<> >(group, "Coordinates");
   }
@@ -376,7 +379,7 @@ void CMacIonizeSnapshotDensityFunction::initialize() {
     _log->write_info("Creating grid structure...");
   }
 
-  if (type == "Cartesian") {
+  if (!use_subgrid_layout) {
     _cartesian_grid = new DensityValues **[_ncell.x()];
     for (uint_fast32_t ix = 0; ix < _ncell.x(); ++ix) {
       _cartesian_grid[ix] = new DensityValues *[_ncell.y()];
@@ -416,7 +419,7 @@ void CMacIonizeSnapshotDensityFunction::initialize() {
         }
       }
     }
-  } else if (type == "TaskBased") {
+  } else if (use_subgrid_layout) {
     _cartesian_grid = new DensityValues **[_ncell.x()];
     for (uint_fast32_t ix = 0; ix < _ncell.x(); ++ix) {
       _cartesian_grid[ix] = new DensityValues *[_ncell.y()];

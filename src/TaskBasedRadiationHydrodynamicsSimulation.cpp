@@ -901,6 +901,17 @@ if (_do_FUV_heating) {
     const double x = std::max(-40.0, std::min(40.0, (T - T_mid) / dT));
     return 1.0 / (1.0 + std::exp(-x));
   };
+    auto tigress_sigmoid = [](double temp, double T_t1, double T_t2, double a = 10.0) {
+      if (temp < T_t1) return 0.0;
+      if (temp > T_t2) return 1.0;
+      const double T_mid = 0.5 * (T_t1 + T_t2);
+      const double raw_x = a * (temp - T_mid) / (T_t2 - T_t1);
+      const double x = std::max(-40.0, std::min(40.0, raw_x));
+      return 1.0 / (1.0 + std::exp(-x));
+    };
+
+
+
 
   // 4. Analytic [C II] 158 um + [O I] (63 + 145 um) fine-structure cooling
     auto compute_fine_structure_metals = [&]() {
@@ -1071,7 +1082,8 @@ if (_do_FUV_heating) {
     // The Cloudy cooling rates are being used for high-temperature coronal metals (w_cie),
     // blended smoothly across 20,000 - 35,000 K with low-T fine-structure & nebular lines (1 - w_cie).
     double metal_loss = 0.;
-    const double w_cie = sigmoid_weight(temp, 27500.0, 1875.0);
+    const double w_cie = tigress_sigmoid(temp, 20000.0, 35000.0, 10.0);
+
 
     if (use_cooling_tables) {
       // H/He-only mode (metal ions not tracked individually):
@@ -1112,16 +1124,15 @@ if (_do_FUV_heating) {
             const double E_eff = 1.5 + std::max(0.0, E_excess_eV - 1.5) * (U_ion / (U_ion + 1.5e-3));
             const double T_rec_scale = std::pow(std::max(3000.0, std::min(30000.0, temp)) / 8500.0, -0.7);
 
-            // Calibrated WMBasic element-by-element ionization shares
-            f_C3   = 0.009 + (0.990 - 0.009) * std::min(1.0, std::max(0.0, (E_eff - 1.72) / 0.59)) * (U_ion / (U_ion + 6.01e-04 * T_rec_scale));
-            f_N3   = 0.013 + (0.990 - 0.013) * std::min(1.0, std::max(0.0, (E_eff - 1.96) / 0.34)) * (U_ion / (U_ion + 8.38e-04 * T_rec_scale));
-            f_O3   = 0.004 + (0.933 - 0.004) * std::min(1.0, std::max(0.0, (E_eff - 1.97) / 0.59)) * (U_ion / (U_ion + 8.06e-04 * T_rec_scale));
-            f_Ne3  = 0.015 + (0.855 - 0.015) * std::min(1.0, std::max(0.0, (E_eff - 2.00) / 0.78)) * (U_ion / (U_ion + 7.86e-05 * T_rec_scale));
-            f_S_hi = 0.095 + (0.974 - 0.095) * std::min(1.0, std::max(0.0, (E_eff - 0.51) / 1.79)) * (U_ion / (U_ion + 8.64e-05 * T_rec_scale));
-            f_S4_r = 0.003 + (0.603 - 0.003) * std::min(1.0, std::max(0.0, (E_eff - 2.30) / 1.93)) * (U_ion / (U_ion + 4.38e-03 * T_rec_scale));
+            // Calibrated WMBasic element-by-element ionization shares (Joint H II + DIG Fit)
+            f_C3   = 0.027 + (0.952 - 0.027) * std::min(1.0, std::max(0.0, (E_eff - 1.12) / 1.23)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_N3   = 0.030 + (0.946 - 0.030) * std::min(1.0, std::max(0.0, (E_eff - 1.43) / 0.91)) * (U_ion / (U_ion + 1.52e-04 * T_rec_scale));
+            f_O3   = 0.029 + (0.916 - 0.029) * std::min(1.0, std::max(0.0, (E_eff - 1.66) / 0.98)) * (U_ion / (U_ion + 5.97e-05 * T_rec_scale));
+            f_Ne3  = 0.030 + (0.907 - 0.030) * std::min(1.0, std::max(0.0, (E_eff - 1.62) / 1.31)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_S_hi = 0.021 + (0.935 - 0.021) * std::min(1.0, std::max(0.0, (E_eff - 0.72) / 1.13)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_S4_r = 0.003 + (0.476 - 0.003) * std::min(1.0, std::max(0.0, (E_eff - 2.20) / 1.94)) * (U_ion / (U_ion + 2.24e-03 * T_rec_scale));
 
 
-            // Gate O IV (54.9 eV) and Ne IV (63.5 eV) on >54.4 eV photons (E_excess_eV > 40 eV)
             if (E_excess_eV > 40.0) {
               const double f_hard_54 = std::min(1.0, (E_excess_eV - 40.0) / 30.0);
               f_O4_r  = 0.250 * f_hard_54 * (U_ion / (U_ion + 3.16e-02));
@@ -1840,7 +1851,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   const bool _include_shock_diffuse_photons = params->get_value< bool >(
       "TaskBasedRadiationHydrodynamicsSimulation:include shock diffuse photons", true);
 
-
   const bool _skip_hydro_step = params->get_value< bool >(
       "TaskBasedRadiationHydrodynamicsSimulation:skip hydro step", false);
 
@@ -2194,7 +2204,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           HeliumDiffusePhotonSourceDistributionFactory::restart(*restart_reader, *recombination_rates, *cross_sections, abundances, log);
       #endif
     }
-    combinedsourcedistribution = new CombinedDiffuseSources(*cross_sections, radiative_cooling);
   } else {
     if (restart_reader != nullptr) {
       cmac_warning("Restart file contains diffuse photon source distribution, but "
@@ -2202,7 +2211,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                    "photon source distribution will be ignored.");
     }
   }
-  
+  if (_time_dependent_diffuse_field_flag || _include_shock_diffuse_photons) {
+    combinedsourcedistribution = new CombinedDiffuseSources(*cross_sections, radiative_cooling);
+  }
+      
 
   PhotonSourceSpectrum *spectrum = PhotonSourceSpectrumFactory::generate(
       "PhotonSourceSpectrum", *params, log);
@@ -2377,6 +2389,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     // NO DIFFUSE FIELD
     std::cout << "No time dependent diffuse photon sources provided." << std::endl;
 
+    bool stellar_updated = false;
+    stellar_updated |= sourcedistribution->update(grid_creator, 0.);
+    stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, 0.);
+    if (stellar_updated) {
+      std::cout << "Stellar photon sources updated." << std::endl;
+    }
     temperature_calculator = new TemperatureCalculator(
         sourcedistribution->get_total_luminosity(), abundances, line_cooling_data,
         *recombination_rates, charge_transfer_rates, collisional_rates,
@@ -2412,6 +2430,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     } else {
       std::cout << "Both stellar and diffuse photon sources provided." << std::endl;
       std::cout << " Combined diffuse luminosity: " << diffuse_luminosity << std::endl;
+      bool stellar_updated = false;
+      stellar_updated |= sourcedistribution->update(grid_creator, 0.);
+      stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, 0.);
+      if (stellar_updated) {
+        std::cout << "Stellar photon sources updated." << std::endl;
+      }
       temperature_calculator = new TemperatureCalculator(
           sourcedistribution->get_total_luminosity() + diffuse_luminosity,
           abundances, line_cooling_data,
@@ -2419,7 +2443,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           radiative_cooling, *params, log);
     }
   }
-
 
   galactic_shearing_box.validate_boundaries(
       simulation_box.get_periodicity(), *grid_creator);
@@ -2558,16 +2581,26 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   }
 
 
-  if (do_self_gravity) {
+    if (do_self_gravity) {
       const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
       const size_t total_cells =
           (num_orig_subgrids > 0)
               ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
               : 0;
 
+      const CoordinateVector<bool> box_periodicity =
+          params->get_value<CoordinateVector<bool>>(
+              "SimulationBox:periodicity",
+              CoordinateVector<bool>(false, false, false));
+
       BarnesHutTree tree(simulation_box.get_box().get_sides(),
                          simulation_box.get_box().get_anchor(),
-                         self_grav_theta, total_cells);
+                         self_grav_theta, total_cells,
+                         std::array<bool, 3>{box_periodicity.x(),
+                                             box_periodicity.y(),
+                                             box_periodicity.z()});
+
+
       tree.build_parallel(grid_creator);
 
       AtomicValue< size_t > igrid(0);
@@ -2593,6 +2626,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         }
       }
     }
+
 
 
   if (sourcedistribution != nullptr) {
@@ -2977,7 +3011,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
     // check if the shock/cooling channels have spawned any diffuse sources
     if (combinedsourcedistribution != nullptr &&
-        _time_dependent_diffuse_field_flag  && _include_shock_diffuse_photons) {
+        (_time_dependent_diffuse_field_flag  || _include_shock_diffuse_photons)) {
       combinedsourcedistribution->cache_shock_sources(grid_creator);
       bool has_active_diff_source = false;
       if (combinedsourcedistribution->get_total_cached_shock_photons() > 0. ) {
@@ -2989,7 +3023,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
     if (has_active_source) {
       // Time-dependent ionization with a time-dependent diffuse field component
-      if (_time_dependent_diffuse_field_flag) {
+      if (_time_dependent_diffuse_field_flag || _include_shock_diffuse_photons) {
           time_logger.start("radiation transfer");
           const double t0 = omp_get_wtime();
           std::cout<<"Starting radiation transfer at time = " << t0 << std::endl;
@@ -3100,7 +3134,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
             //  std::cout << "Helium diffuse lum: " << heliumdiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
-
 
             if (combinedsourcedistribution != nullptr) {
               combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
@@ -3378,7 +3411,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             std::cout << "dispatched (" << (tdis-t0) << " s)." << std::endl;
 
           // Cap MCRT threads at 84 to avoid scheduler contentions
-          const uint_fast32_t max_mcrt_threads = std::min< uint_fast32_t >(num_thread, 84);
+          const uint_fast32_t max_mcrt_threads = std::min< uint_fast32_t >(num_thread, 64);
           uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(max_mcrt_threads, 24);
 
           if (sourcedistribution != nullptr && sourcedistribution->get_number_of_sources() > 0) {
@@ -3431,6 +3464,17 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     *diffuse_photon_source, *buffers, random_generators, 1.,
                     abundances, *cross_sections, *grid_creator, *tasks,
                     *combinedsourcedistribution, active_statistics, diffuse_batches, frequency_uniform_fraction);
+          }
+
+          // ON-THE-FLY PHYSICAL RECOMBINATION RE-EMISSION (when time-dependent diffuse is off)
+          if (reemission_handler && !_time_dependent_diffuse_field_flag) {
+            task_contexts[TASKTYPE_PHOTON_REEMIT] =
+                new PhotonReemitTaskContext<
+                    HydroDensitySubGrid,
+                    DensitySubGridCreator< HydroDensitySubGrid > >(
+                    *buffers, random_generators, *reemission_handler,
+                    abundances, *cross_sections, *grid_creator, *tasks,
+                    num_photon_done, active_statistics);
           }
 
           task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
@@ -3732,15 +3776,17 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     if (iloop == nloop -1) {
                       temperature_calculator->calculate_temperature(
                         iloop, numphoton, *gridit, current_time - lastrad_time, true, true, false);
-                      
                         
                     } else {
 
                         temperature_calculator->calculate_temperature(
                             iloop, numphoton, *gridit, current_time - lastrad_time, true, false, _time_average_states);
                     }
+
                   } else {
-                      cmac_error("Time-dependent ionization is disabled, but the time-dependent diffuse field is enabled. This is not supported.");
+                      temperature_calculator->calculate_temperature(iloop, numphoton,
+                                          *gridit, 0.0, false, true, false);
+
                   }
 
                   task.stop();
@@ -3904,7 +3950,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           // Scale MCRT threads by unique active source subgrids, capped at 84
           // (keeps 128 threads free for hydro/cooling without MCRT queue contention)
           const uint_fast32_t max_mcrt_threads =
-              std::min< uint_fast32_t >(num_thread, 84);
+              std::min< uint_fast32_t >(num_thread, 32);
           std::sort(active_source_subgrids.begin(),
                     active_source_subgrids.end());
           const uint_fast32_t unique_src_subgrids = static_cast< uint_fast32_t >(
@@ -4486,9 +4532,19 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
               : 0;
 
+      const CoordinateVector<bool> box_periodicity =
+          params->get_value<CoordinateVector<bool>>(
+              "SimulationBox:periodicity",
+              CoordinateVector<bool>(false, false, false));
+
       BarnesHutTree tree(simulation_box.get_box().get_sides(),
                          simulation_box.get_box().get_anchor(),
-                         self_grav_theta, total_cells);
+                         self_grav_theta, total_cells,
+                         std::array<bool, 3>{box_periodicity.x(),
+                                             box_periodicity.y(),
+                                             box_periodicity.z()});
+
+
       tree.build_parallel(grid_creator);
 
       AtomicValue< size_t > igrid(0);
@@ -4514,6 +4570,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         }
       }
     }
+
 
 
 

@@ -49,6 +49,12 @@ public:
     double single_volume;
     bool has_single_particle;
 
+    std::array<bool, 3> _periodicity;
+    double _mean_density;
+    bool _has_mass;
+
+
+
     TreeNode(const double node_dimensions, const double mx, const double my,
              const double mz)
         : mass(0.0), com_x(0.0), com_y(0.0), com_z(0.0),
@@ -60,11 +66,13 @@ public:
 
   BarnesHutTree(const CoordinateVector<double> &grid_dimensions,
                 const CoordinateVector<double> box_anchor, const double theta,
-                const size_t expected_cells = 0)
+                const size_t expected_cells = 0,
+                const std::array<bool, 3> periodicity = {false, false, false})
       : _grid_dimensions(grid_dimensions), _box_anchor(box_anchor),
         _theta2(theta * theta),
         _newton_G(PhysicalConstants::get_physical_constant(
-            PHYSICALCONSTANT_NEWTON_CONSTANT)) {
+            PHYSICALCONSTANT_NEWTON_CONSTANT)),
+        _periodicity(periodicity), _mean_density(0.0), _has_mass(false) {
 
     _root_dimension = _grid_dimensions.max();
     _root_midpoint = _box_anchor + 0.5 * _grid_dimensions;
@@ -88,9 +96,44 @@ public:
     }
   }
 
+  BarnesHutTree(const CoordinateVector<double> &grid_dimensions,
+                const CoordinateVector<double> box_anchor, const double theta,
+                const size_t expected_cells, const bool *periodicity)
+      : BarnesHutTree(
+            grid_dimensions, box_anchor, theta, expected_cells,
+            periodicity
+                ? std::array<bool, 3>{periodicity[0], periodicity[1], periodicity[2]}
+                : std::array<bool, 3>{false, false, false}) {}
+
+
   template <typename SubGridCreatorType>
   void build_parallel(SubGridCreatorType *grid_creator) {
     const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
+
+    // 1. Compute mean density ONLY when all 3 axes are periodic (Jeans swindle)
+    //    For 2D periodic tallboxes {true, true, false}, _mean_density stays 0.0
+    //    so vertical disc self-gravity is preserved.
+    _mean_density = 0.0;
+    const bool all_periodic =
+        _periodicity[0] && _periodicity[1] && _periodicity[2];
+    if (all_periodic) {
+      double sum_mass = 0.0;
+      double sum_vol = 0.0;
+      for (size_t this_igrid = 0; this_igrid < num_orig_subgrids; ++this_igrid) {
+        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
+        for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
+          const double m = it.get_hydro_variables().get_conserved_mass();
+          const double v = it.get_volume();
+          if (std::isfinite(m) && v > 0.0) {
+            sum_mass += m;
+            sum_vol += v;
+          }
+        }
+      }
+      if (sum_vol > 0.0) {
+        _mean_density = sum_mass / sum_vol;
+      }
+    }
 
 #ifdef HAVE_OPENMP
 #pragma omp parallel for schedule(static, 1)
@@ -100,8 +143,13 @@ public:
       for (size_t this_igrid = 0; this_igrid < num_orig_subgrids; ++this_igrid) {
         HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
         for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
-          const double cell_mass = it.get_hydro_variables().get_conserved_mass();
-          if (!(cell_mass > 0.0) || !std::isfinite(cell_mass)) continue;
+          const double raw_mass = it.get_hydro_variables().get_conserved_mass();
+          const double cell_vol = it.get_volume();
+          if (!std::isfinite(raw_mass) || !(cell_vol > 0.0)) continue;
+
+          // 2. Subtract mean background mass when all_periodic is true
+          const double cell_mass = raw_mass - _mean_density * cell_vol;
+          if (cell_mass == 0.0) continue;
 
           const CoordinateVector<double> pos = it.get_cell_midpoint();
           size_t target_oct = 0;
@@ -111,16 +159,21 @@ public:
 
           if (target_oct == oct) {
             insert_recursive(nodes, 0, pos.x(), pos.y(), pos.z(), cell_mass,
-                             it.get_volume(), 1);
+                             cell_vol, 1);
           }
         }
       }
     }
 
+    // 3. Track whether any octant contains non-zero mass (even if net sum = 0)
+    _has_mass = false;
     double tot_m = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
     for (size_t oct = 0; oct < 8; ++oct) {
       const TreeNode &top = _octants[oct].front();
-      if (top.mass > 0.0) {
+      if (top.mass != 0.0 || top.children.front() != -1) {
+        _has_mass = true;
+      }
+      if (top.mass != 0.0) {
         tot_m += top.mass;
         cx += top.mass * top.com_x;
         cy += top.mass * top.com_y;
@@ -128,12 +181,13 @@ public:
       }
     }
     _root_mass = tot_m;
-    if (tot_m > 0.0) {
+    if (tot_m != 0.0) {
       _root_com_x = cx / tot_m;
       _root_com_y = cy / tot_m;
       _root_com_z = cz / tot_m;
     }
   }
+
 
   inline CoordinateVector<double>
   compute_gravity(HydroDensitySubGrid::hydroiterator &cell) const {
@@ -174,6 +228,10 @@ private:
   double _root_com_z;
   double _theta2;
   double _newton_G;
+
+  std::array<bool, 3> _periodicity;
+  double _mean_density;
+  bool _has_mass;
 
   inline size_t child_index(const TreeNode &node, const double px,
                             const double py, const double pz) const {
@@ -257,7 +315,7 @@ private:
     insert_recursive(nodes, target_child, px, py, pz, p_mass, p_vol, depth + 1);
   }
 
-  void compute_gravity_recursive(const std::vector<TreeNode> &nodes,
+    void compute_gravity_recursive(const std::vector<TreeNode> &nodes,
                                  const int32_t node_idx, const double px,
                                  const double py, const double pz,
                                  const double cell_mass,
@@ -269,9 +327,30 @@ private:
       return;
     }
 
-    const double rx = node.com_x - px;
-    const double ry = node.com_y - py;
-    const double rz = node.com_z - pz;
+    double rx = node.com_x - px;
+    double ry = node.com_y - py;
+    double rz = node.com_z - pz;
+
+    double gx = node.mid_x - px;
+    double gy = node.mid_y - py;
+    double gz = node.mid_z - pz;
+
+    if (_periodicity[0]) {
+      const double Lx = _grid_dimensions.x();
+      rx -= Lx * std::round(rx / Lx);
+      gx -= Lx * std::round(gx / Lx);
+    }
+    if (_periodicity[1]) {
+      const double Ly = _grid_dimensions.y();
+      ry -= Ly * std::round(ry / Ly);
+      gy -= Ly * std::round(gy / Ly);
+    }
+    if (_periodicity[2]) {
+      const double Lz = _grid_dimensions.z();
+      rz -= Lz * std::round(rz / Lz);
+      gz -= Lz * std::round(gz / Lz);
+    }
+
     const double r2 = rx * rx + ry * ry + rz * rz;
     const bool is_leaf = (node.children.front() == -1);
 
@@ -279,9 +358,6 @@ private:
       return;
     }
 
-    const double gx = node.mid_x - px;
-    const double gy = node.mid_y - py;
-    const double gz = node.mid_z - pz;
     const double r2_geom = gx * gx + gy * gy + gz * gz;
 
     if (is_leaf ||
@@ -302,10 +378,11 @@ private:
     for (size_t i = 0; i < 8; ++i) {
       const int32_t child = node.children[i];
       if (child != -1) {
-      compute_gravity_recursive(nodes, child, px, py, pz, cell_mass,
-      softening2, total_potential, ax, ay, az);
+        compute_gravity_recursive(nodes, child, px, py, pz, cell_mass,
+                                  softening2, total_potential, ax, ay, az);
       }
     }
   }
+
 };
 #endif
