@@ -83,14 +83,14 @@ private:
 double find_stromgren_radius(const RecombinationRates &recombination_rates,
                              double cell_number_density,
                              double source_ionizing_luminosity,
-                             double ionized_temperature, double source_age,
-                             double ionized_sound_speed) {
+                             double effective_temperature, double source_age,
+                             double effective_sound_speed) {
   if (cell_number_density <= 0.0 || source_ionizing_luminosity <= 0.0 ||
       source_age <= 0.0) {
     return 0.0;
   }
 
-  const double safe_temp = std::max(ionized_temperature, 1000.0);
+  const double safe_temp = std::max(effective_temperature, 10.0);
   const double alpha_B =
       recombination_rates.get_recombination_rate(ION_H_n, safe_temp);
   if (alpha_B <= 0.0) {
@@ -106,13 +106,19 @@ double find_stromgren_radius(const RecombinationRates &recombination_rates,
   const double rad_fac = std::max(0.0, 1.0 - std::exp(-exp_arg));
   const double R_ST_rad_phase = R_ST * std::cbrt(rad_fac);
 
-  const double transition_threshold = 3.5 * recombination_time;
-  const double eta_D = 0.7;  // Radiative shell inertia factor during D-type expansion
+  // Use 10^4 K recombination time so D-phase transition aligns with d_phase_weight
+  const double alpha_B_1e4 =
+      recombination_rates.get_recombination_rate(ION_H_n, 1.0e4);
+  const double t_rec_1e4 = (alpha_B_1e4 > 0.0)
+                               ? (1.0 / (alpha_B_1e4 * cell_number_density))
+                               : recombination_time;
+  const double transition_threshold = 3.5 * t_rec_1e4;
+  const double eta_D = 0.7;
 
   if (source_age >= transition_threshold && R_ST > 0.0) {
     const double d_fac =
         1.0 + (7.0 / 4.0) *
-                  (eta_D * ionized_sound_speed *
+                  (eta_D * effective_sound_speed *
                    (source_age - transition_threshold) / R_ST);
     R_ST = R_ST * std::pow(std::max(1.0, d_fac), 4.0 / 7.0);
   } else {
@@ -121,6 +127,7 @@ double find_stromgren_radius(const RecombinationRates &recombination_rates,
 
   return std::isfinite(R_ST) ? R_ST : 0.0;
 }
+
 
 double get_luminosity_adjust(const RecombinationRates &recombination_rates,
                              const CrossSections &cross_sections,
@@ -167,38 +174,59 @@ double get_luminosity_adjust(const RecombinationRates &recombination_rates,
   const double sigma_s =
       std::sqrt(std::max(0.0, std::log(1.0 + b * b * Mach * Mach)));
 
-  // 2. Ionized interior gas state (T_ion ~ 10^4 K) for Stromgren & Spitzer expansion
-  const double T_ion = std::max(safe_temp, 1.0e4);
-  const double ion_cs =
-      std::sqrt(k_B * T_ion * _gamma / get_mean_particle_mass(0.0));
+  // 1. Estimate recombination time at 10^4 K to separate R-phase from D-phase
+  const double T_ion_floor = 1.0e4;
+  const double alpha_B_1e4 =
+      recombination_rates.get_recombination_rate(ION_H_n, T_ion_floor);
+  const double t_rec = (alpha_B_1e4 > 0.0)
+                           ? (1.0 / (alpha_B_1e4 * cell_number_density))
+                           : 0.0;
+
+  // 0.0 during R-phase (age < 3.5 * t_rec), transitions to 1.0 in D-phase
+// Force D-phase (weight = 1.0) if the cell is already hot (>= 10^4 K)
+const double d_phase_weight =
+    (safe_temp >= T_ion_floor)
+        ? 1.0
+        : ((t_rec > 0.0)
+               ? std::min(1.0, std::max(0.0, (source_age - 3.5 * t_rec) / (3.5 * t_rec)))
+               : 0.0);
+
+
+  // 2. Use actual cell temperature in R-phase (preserves original n=1 ramp),
+  //    and blend smoothly to 10^4 K in D-phase so dense D-phase bubbles expand
+  const double T_eff =
+      (1.0 - d_phase_weight) * safe_temp + d_phase_weight * std::max(safe_temp, T_ion_floor);
+  const double eff_cs =
+      std::sqrt(k_B * T_eff * _gamma / get_mean_particle_mass(0.0));
 
   const double R_ST = find_stromgren_radius(
       recombination_rates, cell_number_density, source_ionizing_luminosity,
-      T_ion, source_age, ion_cs);
+      T_eff, source_age, eff_cs);
 
   if (!(R_ST > 0.0)) {
     return 0.0;
   }
 
-  // 3. Lognormal turbulent channel escape across the host-cell boundary (R_cell)
+  // 3. Turbulent channel breakout (active in D-phase where sub-grid clumping traps fronts)
   const double R_cell = std::cbrt((3.0 * cell_volume) / (4.0 * M_PI));
   double f_turb = 0.0;
-  if (sigma_s > 1.0e-8) {
+  if (sigma_s > 1.0e-8 && d_phase_weight > 0.0) {
     const double log_ncrit_n0 = 1.5 * std::log(R_ST / R_cell);
     const double erf_arg =
         (log_ncrit_n0 + 0.5 * sigma_s * sigma_s) / (std::sqrt(2.0) * sigma_s);
-    f_turb = 0.5 * (1.0 + std::erf(erf_arg));
+    f_turb = d_phase_weight * 0.5 * (1.0 + std::erf(erf_arg));
   }
 
-  // 4. Gradual D-phase volume saturation against R_res = 1.25 * dx (~2.5-cell diameter)
-  //    Keeps f_adj suppressed when R_ST < R_cell, ~0.65-0.90 during early D-phase,
-  //    and -> 1.0 once R_ST >= 2.2 * dx.
-  const double R_res = 1.25 * cell_dx;
+  // 4. Regime-aware resolution radius:
+  //    R_res = 2.5 * dx in R-phase -> 1.15 * dx in D-phase
+  const double R_res = (2.5 - 1.35 * d_phase_weight) * cell_dx;
   const double vol_ratio = (R_ST * R_ST * R_ST) / (R_res * R_res * R_res);
   const double f_vol = 1.0 - std::exp(-std::min(vol_ratio, 100.0));
 
   const double luminosity_adjust_factor =
       f_turb + (1.0 - f_turb) * f_vol;
+
+
 
   return std::isfinite(luminosity_adjust_factor)
              ? std::min(1.0, std::max(0.0, luminosity_adjust_factor))
