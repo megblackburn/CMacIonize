@@ -970,7 +970,7 @@ if (_do_FUV_heating) {
       return 0.0;
     }
     const double n_H0 = n * h0; // m^-3
-    const double Z_scale = 1.0;
+
 
     // [C II] 158 um (H0 collisions at all T <= 5e4 K; e- collisions only <= 3000 K
     // so CHIANTI LineCoolingData handles e- collisions above 3000 K without double-counting)
@@ -981,6 +981,7 @@ if (_do_FUV_heating) {
     #ifdef HAS_CARBON
     const double x_Cplus = abund[CII];
     #else
+    const double Z_scale = 1.0;
     const double x_Cplus = 2.69e-4 * Z_scale;
     #endif
     const double CII_coll_H = q_CII_H0 * n_H0;
@@ -1143,7 +1144,7 @@ if (_do_FUV_heating) {
         const double x_hp = std::max(0.0, 1.0 - h0);
         if (temp > 3000.0) {
           double fixed_abund[LINECOOLINGDATA_NUMELEMENTS] = {0.0};
-          const double Z_scale = 0.67; // Use 0.67 for Lexington metallicities, 1.0 for solar
+          const double Z_scale = 1.0; // Use 0.67 for Lexington metallicities, 1.0 for solar
 
           // Estimate ionization parameter U and spectral hardness from mean intensity & heating
           const double jH = ionization_variables.get_mean_intensity(ION_H_n) * j_weight;
