@@ -72,13 +72,12 @@ private:
 
 
 
-  double get_mean_particle_mass(const double neutral_fraction) {
-    return 0.5 *
-          PhysicalConstants::get_physical_constant(
-              PHYSICALCONSTANT_PROTON_MASS) *
-          (1. + neutral_fraction);
-  }
-
+double get_mean_particle_mass(const double neutral_fraction) {
+  return 0.5 *
+         PhysicalConstants::get_physical_constant(
+             PHYSICALCONSTANT_PROTON_MASS) *
+         (1. + neutral_fraction);
+}
 
 double find_stromgren_radius(const RecombinationRates &recombination_rates,
                              double cell_number_density,
@@ -106,13 +105,12 @@ double find_stromgren_radius(const RecombinationRates &recombination_rates,
   const double rad_fac = std::max(0.0, 1.0 - std::exp(-exp_arg));
   const double R_ST_rad_phase = R_ST * std::cbrt(rad_fac);
 
-  // Use 10^4 K recombination time so D-phase transition aligns with d_phase_weight
   const double alpha_B_1e4 =
       recombination_rates.get_recombination_rate(ION_H_n, 1.0e4);
   const double t_rec_1e4 = (alpha_B_1e4 > 0.0)
                                ? (1.0 / (alpha_B_1e4 * cell_number_density))
                                : recombination_time;
-  const double transition_threshold = 3.5 * t_rec_1e4;
+  const double transition_threshold = 1.0 * t_rec_1e4;
   const double eta_D = 0.7;
 
   if (source_age >= transition_threshold && R_ST > 0.0) {
@@ -127,7 +125,6 @@ double find_stromgren_radius(const RecombinationRates &recombination_rates,
 
   return std::isfinite(R_ST) ? R_ST : 0.0;
 }
-
 
 double get_luminosity_adjust(const RecombinationRates &recombination_rates,
                              const CrossSections &cross_sections,
@@ -145,7 +142,6 @@ double get_luminosity_adjust(const RecombinationRates &recombination_rates,
   const double k_B =
       PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
 
-  // 1. Ambient sound speed & velocity dispersion for subgrid turbulent PDF width
   const double safe_temp = std::max(temperature, 10.0);
   const double safe_xH = std::min(1.0, std::max(0.0, cell_neutral_fraction));
   const double ambient_mass = get_mean_particle_mass(safe_xH);
@@ -174,7 +170,6 @@ double get_luminosity_adjust(const RecombinationRates &recombination_rates,
   const double sigma_s =
       std::sqrt(std::max(0.0, std::log(1.0 + b * b * Mach * Mach)));
 
-  // 1. Estimate recombination time at 10^4 K to separate R-phase from D-phase
   const double T_ion_floor = 1.0e4;
   const double alpha_B_1e4 =
       recombination_rates.get_recombination_rate(ION_H_n, T_ion_floor);
@@ -182,20 +177,14 @@ double get_luminosity_adjust(const RecombinationRates &recombination_rates,
                            ? (1.0 / (alpha_B_1e4 * cell_number_density))
                            : 0.0;
 
-  // 0.0 during R-phase (age < 3.5 * t_rec), transitions to 1.0 in D-phase
-// Force D-phase (weight = 1.0) if the cell is already hot (>= 10^4 K)
-const double d_phase_weight =
-    (safe_temp >= T_ion_floor)
-        ? 1.0
-        : ((t_rec > 0.0)
-               ? std::min(1.0, std::max(0.0, (source_age - 3.5 * t_rec) / (3.5 * t_rec)))
-               : 0.0);
+  const double d_phase_weight =
+      (safe_temp >= T_ion_floor || t_rec <= 0.0)
+          ? 1.0
+          : (1.0 - std::exp(-source_age / t_rec));
 
-
-  // 2. Use actual cell temperature in R-phase (preserves original n=1 ramp),
-  //    and blend smoothly to 10^4 K in D-phase so dense D-phase bubbles expand
   const double T_eff =
-      (1.0 - d_phase_weight) * safe_temp + d_phase_weight * std::max(safe_temp, T_ion_floor);
+      (1.0 - d_phase_weight) * safe_temp +
+      d_phase_weight * std::max(safe_temp, T_ion_floor);
   const double eff_cs =
       std::sqrt(k_B * T_eff * _gamma / get_mean_particle_mass(0.0));
 
@@ -207,26 +196,32 @@ const double d_phase_weight =
     return 0.0;
   }
 
-  // 3. Turbulent channel breakout (active in D-phase where sub-grid clumping traps fronts)
   const double R_cell = std::cbrt((3.0 * cell_volume) / (4.0 * M_PI));
   double f_turb = 0.0;
-  if (sigma_s > 1.0e-8 && d_phase_weight > 0.0) {
+  if (sigma_s > 1.0e-8 && R_ST < R_cell) {
     const double log_ncrit_n0 = 1.5 * std::log(R_ST / R_cell);
     const double erf_arg =
         (log_ncrit_n0 + 0.5 * sigma_s * sigma_s) / (std::sqrt(2.0) * sigma_s);
-    f_turb = d_phase_weight * 0.5 * (1.0 + std::erf(erf_arg));
+    const double raw_f_turb = 0.5 * (1.0 + std::erf(erf_arg));
+    // Smoothly taper to 0 as R_ST approaches R_cell so resolved bubbles use f_vol
+    const double unresolved_weight = 1.0 - (R_ST / R_cell);
+    f_turb = unresolved_weight * raw_f_turb;
   }
 
-  // 4. Regime-aware resolution radius:
-  //    R_res = 2.5 * dx in R-phase -> 1.15 * dx in D-phase
-  const double R_res = (2.5 - 1.35 * d_phase_weight) * cell_dx;
+
+  const double R_res = (1.5 - 0.88 * d_phase_weight) * cell_dx;
   const double vol_ratio = (R_ST * R_ST * R_ST) / (R_res * R_res * R_res);
   const double f_vol = 1.0 - std::exp(-std::min(vol_ratio, 100.0));
 
-  const double luminosity_adjust_factor =
+  double luminosity_adjust_factor =
       f_turb + (1.0 - f_turb) * f_vol;
 
-
+  if (d_phase_weight < 0.5 && R_ST < 25.0 * R_cell) {
+    const double shell_corr = std::pow(1.0 - 0.4 * (R_cell / R_ST), 3.0);
+    const double f_shell = std::min(1.0, std::max(0.80, shell_corr));
+    const double shell_weight = (1.0 - d_phase_weight) * f_shell + d_phase_weight;
+    luminosity_adjust_factor *= shell_weight;
+  }
 
   return std::isfinite(luminosity_adjust_factor)
              ? std::min(1.0, std::max(0.0, luminosity_adjust_factor))
