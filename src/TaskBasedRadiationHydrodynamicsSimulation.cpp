@@ -2416,7 +2416,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         hydrogendiffusesourcedistribution,
         heliumdiffusesourcedistribution,
         grid_creator,
-        0.0);
+        0.0, true);
 
    const double diffuse_luminosity =
         combinedsourcedistribution->get_total_diffuse_luminosity();
@@ -3092,6 +3092,8 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               stop_parallel_timing_block();
           }       
 
+          double prev_ionized_mass = -1.0;
+          double prev_diffuse_lum = -1.0;
 
           // START OF ITERATION LOOP
           for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
@@ -3125,18 +3127,20 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             // UPDATE DIFFUSE SOURCES FOR NEXT ITERATION
 
             bool diffuse_updated = false;
-            if (hydrogendiffusesourcedistribution != nullptr) {
-              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
-            //  std::cout << "Hydrogen diffuse lum: " << hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
-            }
             bool helium_diffuse_updated = false;
-            if (heliumdiffusesourcedistribution != nullptr) {
+            const bool skip_h_he_update =
+                (combinedsourcedistribution != nullptr && combinedsourcedistribution->is_loaded_from_restart());
+
+            if (!skip_h_he_update && hydrogendiffusesourcedistribution != nullptr) {
+              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            }
+            if (!skip_h_he_update && heliumdiffusesourcedistribution != nullptr) {
               helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
-            //  std::cout << "Helium diffuse lum: " << heliumdiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
 
             if (combinedsourcedistribution != nullptr) {
-              combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
+              const bool last_loop = (iloop == nloop - 1) ? true : false;
+              combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time, last_loop);
             //  std::cout << "Combined diffuse lum: " << combinedsourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
              
@@ -3802,7 +3806,51 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 }
               }
               stop_parallel_timing_block();
+
+              // if converged exit early - go to last loop to do final iteration properly
+              if (iloop < nloop - 2) {
+                double total_Hplus_mass = 0.0;
+                const size_t num_orig = grid_creator->number_of_original_subgrids();
+
+                #pragma omp parallel for reduction(+ : total_Hplus_mass) schedule(static)
+                for (size_t sub_i = 0; sub_i < num_orig; ++sub_i) {
+                  HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(sub_i);
+                  for (auto cellit = subgrid.begin(); cellit != subgrid.end(); ++cellit) {
+                    const double cell_mass = cellit.get_ionization_variables().get_number_density() * cellit.get_volume();
+                    // ION_H_n stores neutral fraction h0, so ionized fraction is (1.0 - h0)
+                    const double x_H0 = cellit.get_ionization_variables().get_ionic_fraction(ION_H_n);
+                    total_Hplus_mass += cell_mass * std::max(0.0, 1.0 - x_H0);
+                  }
+                }
+
+                bool ion_converged = false;
+                if (iloop >= 4 && prev_ionized_mass > 0.0 && total_Hplus_mass > 0.0) {
+                  const double rel_ion_diff = std::abs(total_Hplus_mass - prev_ionized_mass) / total_Hplus_mass;
+                  ion_converged = (rel_ion_diff < 0.005); // < 0.5% change in total H+ mass
+                }
+                prev_ionized_mass = total_Hplus_mass;
+
+                bool diffuse_converged = true;
+                if (combinedsourcedistribution != nullptr) {
+                  const double cur_diffuse_lum = combinedsourcedistribution->get_total_diffuse_luminosity();
+                  if (iloop >= 4 && prev_diffuse_lum > 0.0 && cur_diffuse_lum > 0.0) {
+                    const double rel_diff = std::abs(cur_diffuse_lum - prev_diffuse_lum) / cur_diffuse_lum;
+                    diffuse_converged = (rel_diff < 0.01); // < 1.0% change in diffuse luminosity
+                  }
+                  prev_diffuse_lum = cur_diffuse_lum;
+                }
+                if (iloop >= 4 && ion_converged && diffuse_converged) {
+                    if (log) {
+                      log->write_status("RT converged at loop " + std::to_string(iloop) +
+                                        "; jumping to final pass (loop " + std::to_string(nloop - 1) + ").");
+                    }
+                    // Jump so the next iteration is `iloop == nloop - 1`, ensuring metals & final _snap_* run!
+                    iloop = nloop - 2;
+                  }
+              }
             }
+                
+          
 
             for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
               delete task_contexts[itask];
@@ -3879,6 +3927,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
         const double total_system_luminosity =
             sourcedistribution->get_total_luminosity();
+
+        double prev_ionized_mass = -1.0;
+        double prev_diffuse_lum = -1.0;
 
         for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
 
@@ -4324,7 +4375,51 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 }
               }
               stop_parallel_timing_block();
+
+              // if converged exit early - go to last loop to do final iteration properly
+              if (iloop < nloop - 2) {
+                double total_Hplus_mass = 0.0;
+                const size_t num_orig = grid_creator->number_of_original_subgrids();
+
+                #pragma omp parallel for reduction(+ : total_Hplus_mass) schedule(static)
+                for (size_t sub_i = 0; sub_i < num_orig; ++sub_i) {
+                  HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(sub_i);
+                  for (auto cellit = subgrid.begin(); cellit != subgrid.end(); ++cellit) {
+                    const double cell_mass = cellit.get_ionization_variables().get_number_density() * cellit.get_volume();
+                    // ION_H_n stores neutral fraction h0, so ionized fraction is (1.0 - h0)
+                    const double x_H0 = cellit.get_ionization_variables().get_ionic_fraction(ION_H_n);
+                    total_Hplus_mass += cell_mass * std::max(0.0, 1.0 - x_H0);
+                  }
+                }
+
+                bool ion_converged = false;
+                if (iloop >= 4 && prev_ionized_mass > 0.0 && total_Hplus_mass > 0.0) {
+                  const double rel_ion_diff = std::abs(total_Hplus_mass - prev_ionized_mass) / total_Hplus_mass;
+                  ion_converged = (rel_ion_diff < 0.005); // < 0.5% change in total H+ mass
+                }
+                prev_ionized_mass = total_Hplus_mass;
+
+                bool diffuse_converged = true;
+                if (combinedsourcedistribution != nullptr) {
+                  const double cur_diffuse_lum = combinedsourcedistribution->get_total_diffuse_luminosity();
+                  if (iloop >= 4 && prev_diffuse_lum > 0.0 && cur_diffuse_lum > 0.0) {
+                    const double rel_diff = std::abs(cur_diffuse_lum - prev_diffuse_lum) / cur_diffuse_lum;
+                    diffuse_converged = (rel_diff < 0.01); // < 1.0% change in diffuse luminosity
+                  }
+                  prev_diffuse_lum = cur_diffuse_lum;
+                }
+                if (iloop >= 4 && ion_converged && diffuse_converged) {
+                    if (log) {
+                      log->write_status("RT converged at loop " + std::to_string(iloop) +
+                                        "; jumping to final pass (loop " + std::to_string(nloop - 1) + ").");
+                    }
+                    // Jump so the next iteration is `iloop == nloop - 1`, ensuring metals & final _snap_* run!
+                    iloop = nloop - 2;
+                  }
+              }
             }
+              
+            
 
             for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
               delete task_contexts[itask];
@@ -5238,7 +5333,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           stellar_updated |= sourcedistribution->update(grid_creator, actual_timestep);
           stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, actual_timestep);
 
-          std::cout<< "Stellar Sources Updated: " << stellar_updated << std::endl;
         }
 
 
