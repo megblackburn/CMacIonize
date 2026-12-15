@@ -46,6 +46,7 @@
 #include "HydroDensitySubGrid.hpp"
 #include "HydrogenDiffusePhotonSourceDistribution.hpp"
 #include "HydrogenLymanContinuumSpectrum.hpp"
+#include "ParameterFile.hpp"
 #include "PhotonPacket.hpp"
 #include "RadiativeCoolingHandler.hpp"
 #include "RandomGenerator.hpp"
@@ -103,6 +104,10 @@ private:
   double _tot_rate_He0 = 0.0;
   double _tot_rate_ff = 0.0;
 
+  bool _read_file = false;
+  std::string _read_filename = "";
+  bool _loaded_from_restart = false;
+
   HydrogenLymanContinuumSpectrum _h_lyc_spectrum;
   HeliumLymanContinuumSpectrum _he_lyc_spectrum;
   HeliumTwoPhotonContinuumSpectrum _he_2pc_spectrum;
@@ -146,7 +151,7 @@ private:
   inline double sample_bremsstrahlung(const double temp,
                                       RandomGenerator &local_rng) const {
     constexpr double E_min = 13.60;
-    constexpr double E_max = 284.0;
+    constexpr double E_max = 284;
     if (temp <= 1.0e3) return E_min * EV_TO_HZ;
 
     const double kT_eV = KB_EV * temp;
@@ -177,11 +182,48 @@ public:
   
   virtual ~CombinedDiffuseSources() = default;
 
+  CombinedDiffuseSources(
+      ParameterFile &params,
+      const CrossSections &cross_sections,
+      const RadiativeCoolingHandler *radiative_cooling = nullptr)
+      : CombinedDiffuseSources(cross_sections, radiative_cooling) {
+    _read_file =
+        params.get_value< bool >("PhotonSourceDistribution:read file", false);
+    _read_filename =
+        params.get_value< std::string >("PhotonSourceDistribution:filename", "");
+
+    if (_read_file && !_read_filename.empty()) {
+      _loaded_from_restart = load_snapshot_diffuse_metadata(_read_filename, nullptr);
+    }
+  }
+
   void build_combined_sources(
       HydrogenDiffusePhotonSourceDistribution *h_dist,
       HeliumDiffusePhotonSourceDistribution *he_dist,
       DensitySubGridCreator< HydroDensitySubGrid > *grid_creator,
-      const double delta_time) {
+      const double delta_time, const bool is_final_loop) {
+
+
+    if (_loaded_from_restart) {
+      _loaded_from_restart = false;
+      const size_t n = _diffuse_source_positions.size();
+      _diffuse_source_subgrid_indices.resize(n, 0);
+      _cell_sizes.resize(n, 0.0);
+
+      if (grid_creator != nullptr) {
+        #pragma omp parallel for schedule(static) if(n > 4096)
+        for (size_t i = 0; i < n; ++i) {
+          if (grid_creator->get_box().inside(_diffuse_source_positions[i])) {
+            auto gridit = grid_creator->get_subgrid(_diffuse_source_positions[i]);
+            _diffuse_source_subgrid_indices[i] = gridit.get_index();
+            auto cellit = (*gridit).get_cell(_diffuse_source_positions[i]);
+            _cell_sizes[i] = std::cbrt(cellit.get_volume());
+          }
+        }
+      }
+      return;
+    }
+
 
     _snap_positions.clear();
     _snap_total_luminosities.clear();
@@ -218,7 +260,7 @@ public:
     if (delta_time < 0.0) return;
 
     const double inv_dt = (delta_time > 0.0) ? (1.0 / delta_time) : 0.0;
-    const double EPSILON_PHOTONS = 1e30;
+    const double MIN_LUMINOSITY = 1e35; // Minimum emission rate [s^-1], independent of dt
 
     if (!_shock_cache_valid) {
       cache_shock_sources(grid_creator);
@@ -311,55 +353,136 @@ public:
       }
     }
 
-    // Compact active cells into active_entries and reset is_active flags
-    std::vector< CellMergeEntry > active_entries;
+    // 4. Compact active cells in parallel without critical-section reallocations
+    const int max_threads = omp_get_max_threads();
+    std::vector< size_t > active_offsets(max_threads + 1, 0);
+
     #pragma omp parallel
     {
-      std::vector< CellMergeEntry > local_entries;
-      #pragma omp for schedule(static) nowait
+      const int tid = omp_get_thread_num();
+      size_t local_count = 0;
+      #pragma omp for schedule(static)
+      for (size_t idx = 0; idx < total_cells; ++idx) {
+        if (is_active[idx]) ++local_count;
+      }
+      active_offsets[tid + 1] = local_count;
+    }
+    for (int t = 0; t < max_threads; ++t) {
+      active_offsets[t + 1] += active_offsets[t];
+    }
+
+    const size_t n_active = active_offsets[max_threads];
+    std::vector< CellMergeEntry > active_entries(n_active);
+
+    #pragma omp parallel
+    {
+      const int tid = omp_get_thread_num();
+      size_t out = active_offsets[tid];
+      #pragma omp for schedule(static)
       for (size_t idx = 0; idx < total_cells; ++idx) {
         if (is_active[idx]) {
-          local_entries.push_back(flat_grid[idx]);
+          active_entries[out++] = flat_grid[idx];
           is_active[idx] = 0;
         }
       }
-      #pragma omp critical
-      active_entries.insert(active_entries.end(), local_entries.begin(), local_entries.end());
     }
-
-
-    const size_t n_active = active_entries.size();
+    // 5. Filter by MIN_LUMINOSITY [s^-1] and write output vectors via prefix sum
+    std::vector< size_t > valid_offsets(max_threads + 1, 0);
+    std::vector< double > thread_lum(max_threads, 0.0), thread_phot(max_threads, 0.0);
+    std::vector< double > thread_rH(max_threads, 0.0), thread_rHe(max_threads, 0.0);
+    std::vector< double > thread_rmet(max_threads, 0.0), thread_rHep(max_threads, 0.0);
+    std::vector< double > thread_rHe0(max_threads, 0.0), thread_rff(max_threads, 0.0);
 
     #pragma omp parallel
     {
-      std::vector< double > local_lums;
-      std::vector< CoordinateVector<> > local_pos;
-      std::vector< size_t > local_subgrids;
-      std::vector< double > local_photons;
-      std::vector< double > local_sizes;
-      std::vector< double > local_temps;
-      std::vector< uint8_t > local_he_ch;
-      std::vector< DominantDiffuseChannel > local_doms;
-      std::vector< double > local_rH, local_rHe, local_rmet, local_rHep, local_rHe0, local_rff;
-
-      double local_tot_lum  = 0.0;
-      double local_tot_phot = 0.0;
-      double local_tot_rH   = 0.0;
-      double local_tot_rHe  = 0.0;
-      double local_tot_rmet = 0.0;
-      double local_tot_rHep = 0.0;
-      double local_tot_rHe0 = 0.0;
-      double local_tot_rff  = 0.0;
+      const int tid = omp_get_thread_num();
+      size_t count = 0;
+      double l_lum = 0.0, l_phot = 0.0, l_rH = 0.0, l_rHe = 0.0;
+      double l_rmet = 0.0, l_rHep = 0.0, l_rHe0 = 0.0, l_rff = 0.0;
 
       #pragma omp for schedule(static)
       for (size_t idx = 0; idx < n_active; ++idx) {
         const CellMergeEntry &e = active_entries[idx];
         const double total_rate = e.rate_H + e.rate_He + e.rate_metal +
                                   e.rate_Hep + e.rate_He0 + e.rate_ff;
-        if (!(total_rate > 0.0)) continue;
+        if (!(total_rate >= MIN_LUMINOSITY)) continue;
 
         const double total_photons = total_rate * delta_time;
-        if (delta_time > 0.0 && total_photons < EPSILON_PHOTONS) continue;
+        ++count;
+        l_lum  += total_rate;
+        l_phot += total_photons;
+        l_rH   += e.rate_H;
+        l_rHe  += e.rate_He;
+        l_rmet += e.rate_metal;
+        l_rHep += e.rate_Hep;
+        l_rHe0 += e.rate_He0;
+        l_rff  += e.rate_ff;
+      }
+
+      valid_offsets[tid + 1] = count;
+      thread_lum[tid]  = l_lum;
+      thread_phot[tid] = l_phot;
+      thread_rH[tid]   = l_rH;
+      thread_rHe[tid]  = l_rHe;
+      thread_rmet[tid] = l_rmet;
+      thread_rHep[tid] = l_rHep;
+      thread_rHe0[tid] = l_rHe0;
+      thread_rff[tid]  = l_rff;
+    }
+
+    for (int t = 0; t < max_threads; ++t) {
+      valid_offsets[t + 1] += valid_offsets[t];
+      _total_diffuse_luminosity += thread_lum[t];
+      _total_diffuse_photons    += thread_phot[t];
+      _tot_rate_H               += thread_rH[t];
+      _tot_rate_He              += thread_rHe[t];
+      _tot_rate_metal           += thread_rmet[t];
+      _tot_rate_Hep             += thread_rHep[t];
+      _tot_rate_He0             += thread_rHe0[t];
+      _tot_rate_ff              += thread_rff[t];
+    }
+
+    const size_t n_valid = valid_offsets[max_threads];
+    _diffuse_source_luminosities.resize(n_valid);
+    _diffuse_source_positions.resize(n_valid);
+    _diffuse_source_subgrid_indices.resize(n_valid);
+    _diffuse_photons.resize(n_valid);
+    _cell_sizes.resize(n_valid);
+    _temperatures.resize(n_valid);
+    _he_channels.resize(n_valid);
+    _dominant_channels.resize(n_valid);
+
+    // Always resize & populate channel rates (used by sample_diffuse_photon_frequency on every loop!)
+    _snap_rate_H.resize(n_valid);
+    _snap_rate_He.resize(n_valid);
+    _snap_rate_metal.resize(n_valid);
+    _snap_rate_Hep_coll.resize(n_valid);
+    _snap_rate_He0_coll.resize(n_valid);
+    _snap_rate_ff.resize(n_valid);
+
+    if (is_final_loop) {
+      _snap_positions.resize(n_valid);
+      _snap_total_luminosities.resize(n_valid);
+      _snap_total_photons.resize(n_valid);
+      _snap_temperatures.resize(n_valid);
+      _snap_dominant_channels.resize(n_valid);
+      _snap_he_channels.resize(n_valid);
+    }
+
+
+#pragma omp parallel
+    {
+      const int tid = omp_get_thread_num();
+      size_t out = valid_offsets[tid];
+
+      #pragma omp for schedule(static)
+      for (size_t idx = 0; idx < n_active; ++idx) {
+        const CellMergeEntry &e = active_entries[idx];
+        const double total_rate = e.rate_H + e.rate_He + e.rate_metal +
+                                  e.rate_Hep + e.rate_He0 + e.rate_ff;
+        if (!(total_rate >= MIN_LUMINOSITY)) continue;
+
+        const double total_photons = total_rate * delta_time;
 
         DominantDiffuseChannel dominant = DIFFUSE_CHANNEL_H;
         double max_rate = e.rate_H;
@@ -369,67 +492,33 @@ public:
         if (e.rate_He0 > max_rate)   { max_rate = e.rate_He0;   dominant = DIFFUSE_CHANNEL_HE0_COLL; }
         if (e.rate_ff > max_rate)    { max_rate = e.rate_ff;    dominant = DIFFUSE_CHANNEL_FF; }
 
-        local_lums.push_back(total_rate);
-        local_pos.push_back(e.pos);
-        local_subgrids.push_back(e.subgrid_idx);
-        local_photons.push_back(total_photons);
-        local_sizes.push_back(std::cbrt(e.volume));
-        local_temps.push_back(e.temp);
-        local_he_ch.push_back(e.he_channel);
-        local_doms.push_back(dominant);
+        const double csize = std::cbrt(e.volume);
+        _diffuse_source_luminosities[out]    = total_rate;
+        _diffuse_source_positions[out]       = e.pos;
+        _diffuse_source_subgrid_indices[out] = e.subgrid_idx;
+        _diffuse_photons[out]                = total_photons;
+        _cell_sizes[out]                     = csize;
+        _temperatures[out]                   = e.temp;
+        _he_channels[out]                    = e.he_channel;
+        _dominant_channels[out]              = dominant;
+        
+        _snap_rate_H[out]        = e.rate_H;
+        _snap_rate_He[out]       = e.rate_He;
+        _snap_rate_metal[out]    = e.rate_metal;
+        _snap_rate_Hep_coll[out] = e.rate_Hep;
+        _snap_rate_He0_coll[out] = e.rate_He0;
+        _snap_rate_ff[out]       = e.rate_ff;
 
-        local_rH.push_back(e.rate_H);
-        local_rHe.push_back(e.rate_He);
-        local_rmet.push_back(e.rate_metal);
-        local_rHep.push_back(e.rate_Hep);
-        local_rHe0.push_back(e.rate_He0);
-        local_rff.push_back(e.rate_ff);
-
-        local_tot_lum  += total_rate;
-        local_tot_phot += total_photons;
-        local_tot_rH   += e.rate_H;
-        local_tot_rHe  += e.rate_He;
-        local_tot_rmet += e.rate_metal;
-        local_tot_rHep += e.rate_Hep;
-        local_tot_rHe0 += e.rate_He0;
-        local_tot_rff  += e.rate_ff;
-      }
-
-      #pragma omp critical
-      {
-        _diffuse_source_luminosities.insert(_diffuse_source_luminosities.end(), local_lums.begin(), local_lums.end());
-        _diffuse_source_positions.insert(_diffuse_source_positions.end(), local_pos.begin(), local_pos.end());
-        _diffuse_source_subgrid_indices.insert(_diffuse_source_subgrid_indices.end(), local_subgrids.begin(), local_subgrids.end());
-        _diffuse_photons.insert(_diffuse_photons.end(), local_photons.begin(), local_photons.end());
-        _cell_sizes.insert(_cell_sizes.end(), local_sizes.begin(), local_sizes.end());
-        _temperatures.insert(_temperatures.end(), local_temps.begin(), local_temps.end());
-        _he_channels.insert(_he_channels.end(), local_he_ch.begin(), local_he_ch.end());
-        _dominant_channels.insert(_dominant_channels.end(), local_doms.begin(), local_doms.end());
-
-        _snap_positions.insert(_snap_positions.end(), local_pos.begin(), local_pos.end());
-        _snap_total_luminosities.insert(_snap_total_luminosities.end(), local_lums.begin(), local_lums.end());
-        _snap_total_photons.insert(_snap_total_photons.end(), local_photons.begin(), local_photons.end());
-        _snap_temperatures.insert(_snap_temperatures.end(), local_temps.begin(), local_temps.end());
-        _snap_rate_H.insert(_snap_rate_H.end(), local_rH.begin(), local_rH.end());
-        _snap_rate_He.insert(_snap_rate_He.end(), local_rHe.begin(), local_rHe.end());
-        _snap_rate_metal.insert(_snap_rate_metal.end(), local_rmet.begin(), local_rmet.end());
-        _snap_rate_Hep_coll.insert(_snap_rate_Hep_coll.end(), local_rHep.begin(), local_rHep.end());
-        _snap_rate_He0_coll.insert(_snap_rate_He0_coll.end(), local_rHe0.begin(), local_rHe0.end());
-        _snap_rate_ff.insert(_snap_rate_ff.end(), local_rff.begin(), local_rff.end());
-
-        for (size_t k = 0; k < local_doms.size(); ++k) {
-          _snap_dominant_channels.push_back(static_cast< double >(local_doms[k]));
-          _snap_he_channels.push_back(static_cast< double >(local_he_ch[k]));
+        if (is_final_loop) {
+          _snap_positions[out]          = e.pos;
+          _snap_total_luminosities[out] = total_rate;
+          _snap_total_photons[out]      = total_photons;
+          _snap_temperatures[out]       = e.temp;
+          _snap_dominant_channels[out]  = static_cast< double >(dominant);
+          _snap_he_channels[out]        = static_cast< double >(e.he_channel);
         }
 
-        _total_diffuse_luminosity += local_tot_lum;
-        _total_diffuse_photons    += local_tot_phot;
-        _tot_rate_H               += local_tot_rH;
-        _tot_rate_He              += local_tot_rHe;
-        _tot_rate_metal           += local_tot_rmet;
-        _tot_rate_Hep             += local_tot_rHep;
-        _tot_rate_He0             += local_tot_rHe0;
-        _tot_rate_ff              += local_tot_rff;
+        ++out;
       }
     }
   }
@@ -725,6 +814,139 @@ public:
 #endif
   }
 
+
+  bool load_snapshot_diffuse_metadata(
+      const std::string &filename,
+      DensitySubGridCreator< HydroDensitySubGrid > *grid_creator = nullptr) {
+#ifdef HAVE_HDF5
+    if (filename.empty() ||
+        (filename.find(".h5") == std::string::npos &&
+         filename.find(".hdf5") == std::string::npos)) {
+      return false;
+    }
+
+    HDF5Tools::HDF5File file =
+        HDF5Tools::open_file(filename, HDF5Tools::HDF5FILEMODE_READ);
+
+    if (!HDF5Tools::group_exists(file, "CombinedDiffusePhotonSources")) {
+      HDF5Tools::close_file(file);
+      return false;
+    }
+
+    std::cout << "Loading CombinedDiffusePhotonSources from HDF5 restart..."
+              << std::endl;
+    HDF5Tools::HDF5Group diffuse_sources =
+        HDF5Tools::open_group(file, "CombinedDiffusePhotonSources");
+
+    const uint32_t number_of_sources =
+        HDF5Tools::read_attribute< uint32_t >(diffuse_sources, "NumberOfDiffuseSources");
+    _total_diffuse_luminosity =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalDiffuseLuminosity");
+    _tot_rate_H =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalHydrogenRecombinationLuminosity");
+    _tot_rate_He =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalHeliumRecombinationLuminosity");
+    _tot_rate_metal =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalCIEMetalLuminosity");
+    _tot_rate_Hep =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalHePlusCollisionalLuminosity");
+    _tot_rate_He0 =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalHe0CollisionalLuminosity");
+    _tot_rate_ff =
+        HDF5Tools::read_attribute< double >(diffuse_sources, "TotalBremsstrahlungLuminosity");
+
+    _snap_positions.clear();
+    _snap_total_luminosities.clear();
+    _snap_total_photons.clear();
+    _snap_temperatures.clear();
+    _snap_dominant_channels.clear();
+    _snap_he_channels.clear();
+    _snap_rate_H.clear();
+    _snap_rate_He.clear();
+    _snap_rate_metal.clear();
+    _snap_rate_Hep_coll.clear();
+    _snap_rate_He0_coll.clear();
+    _snap_rate_ff.clear();
+
+    _diffuse_source_positions.clear();
+    _diffuse_source_luminosities.clear();
+    _diffuse_source_subgrid_indices.clear();
+    _diffuse_photons.clear();
+    _cell_sizes.clear();
+    _temperatures.clear();
+    _dominant_channels.clear();
+    _he_channels.clear();
+    _total_diffuse_photons = 0.0;
+
+    if (number_of_sources > 0) {
+      _snap_positions =
+          HDF5Tools::read_dataset< CoordinateVector<> >(diffuse_sources, "DiffuseCoordinates");
+      _snap_total_luminosities =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "DiffuseIonizingLuminosity");
+      _snap_total_photons =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "DiffuseNumberOfPhotons");
+      _snap_temperatures =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "CellTemperature");
+      _snap_dominant_channels =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "DominantChannel");
+      _snap_he_channels =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "HeliumRecombinationChannel");
+
+      _snap_rate_H =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "HydrogenRecombinationLuminosity");
+      _snap_rate_He =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "HeliumRecombinationLuminosity");
+      _snap_rate_metal =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "CIEMetalLuminosity");
+      _snap_rate_Hep_coll =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "HePlusCollisionalLuminosity");
+      _snap_rate_He0_coll =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "He0CollisionalLuminosity");
+      _snap_rate_ff =
+          HDF5Tools::read_dataset< double >(diffuse_sources, "BremsstrahlungLuminosity");
+
+      const size_t n = _snap_positions.size();
+      _diffuse_source_positions = _snap_positions;
+      _diffuse_source_luminosities = _snap_total_luminosities;
+      _diffuse_photons = _snap_total_photons;
+      _temperatures = _snap_temperatures;
+
+      _dominant_channels.resize(n);
+      _he_channels.resize(n);
+      _diffuse_source_subgrid_indices.resize(n, 0);
+      _cell_sizes.resize(n, 0.0);
+
+      for (size_t i = 0; i < n; ++i) {
+        _dominant_channels[i] =
+            static_cast< DominantDiffuseChannel >(std::llround(_snap_dominant_channels[i]));
+        _he_channels[i] =
+            static_cast< uint8_t >(std::llround(_snap_he_channels[i]));
+        _total_diffuse_photons += _snap_total_photons[i];
+
+        if (grid_creator != nullptr && grid_creator->get_box().inside(_snap_positions[i])) {
+          auto gridit = grid_creator->get_subgrid(_snap_positions[i]);
+          _diffuse_source_subgrid_indices[i] = gridit.get_index();
+          auto cellit = (*gridit).get_cell(_snap_positions[i]);
+          _cell_sizes[i] = std::cbrt(cellit.get_volume());
+        }
+      }
+    }
+
+    HDF5Tools::close_group(diffuse_sources);
+    HDF5Tools::close_file(file);
+    std::cout << "Loaded " << number_of_sources
+              << " combined diffuse sources (L_tot = "
+              << _total_diffuse_luminosity << " s^-1)." << std::endl;
+    return true;
+#else
+    (void)filename;
+    (void)grid_creator;
+    return false;
+#endif
+  }
+
+
+  bool is_loaded_from_restart() const { return _loaded_from_restart; }
 
   inline double get_total_H_luminosity() const { return _tot_rate_H; }
   inline double get_total_He_luminosity() const { return _tot_rate_He; }

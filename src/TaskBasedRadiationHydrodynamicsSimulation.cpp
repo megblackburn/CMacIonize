@@ -895,163 +895,118 @@ if (_do_FUV_heating) {
   //-----------------------------------------//
 
 
+  const CachedTempRates exc_rates = chianti_excitation_data.get_all_rates(temp);
+
   auto sigmoid_weight = [](double T, double T_mid, double dT) {
     const double x = std::max(-40.0, std::min(40.0, (T - T_mid) / dT));
     return 1.0 / (1.0 + std::exp(-x));
   };
-
-    // 1. Free-Free Gaunt Factor Lambda (van Hoof et al. 2014, MNRAS, 444, 420)
-  auto get_van_hoof_gff = [](int Z, double T) -> double {
-    static const double gff_tab[] = {
-        1.102, 1.108, 1.118, 1.135, 1.161, 1.201, 1.258, 1.331,
-        1.410, 1.442, 1.394, 1.298, 1.204, 1.135, 1.090, 1.061, 1.042
+    auto tigress_sigmoid = [](double temp, double T_t1, double T_t2, double a = 10.0) {
+      if (temp < T_t1) return 0.0;
+      if (temp > T_t2) return 1.0;
+      const double T_mid = 0.5 * (T_t1 + T_t2);
+      const double raw_x = a * (temp - T_mid) / (T_t2 - T_t1);
+      const double x = std::max(-40.0, std::min(40.0, raw_x));
+      return 1.0 / (1.0 + std::exp(-x));
     };
-    const int N_tab = 17;
 
-    const double gamma2 = (157809.1 * Z * Z) / T;
-    const double lg2 = std::min(4.0, std::max(-4.0, std::log10(gamma2)));
-    const double pos = (lg2 - (-4.0)) / 0.5;
-    const int idx = std::min(static_cast<int>(pos), N_tab - 2);
-    const double frac = pos - idx;
-    return (1.0 - frac) * gff_tab[idx] + frac * gff_tab[idx + 1];
-  };
 
-  // 2. Hydrogenic Radiative Recombination Cooling Lambda (Verner96 + Mao et al. 2017)
-  auto get_hydrogenic_recombination_cooling_rate = [](int Z, double T, bool case_A) -> double {
-    constexpr double KB_SI = 1.380649e-23;
-    const double Z2 = static_cast<double>(Z * Z);
-    const double Tz = T / Z2;
-    const double T_eV_scaled = Tz / 11604.518;
 
-    if (case_A) {
-      // Verner & Ferland (1996, ApJS, 103, 467) Case A rate [m^3 s^-1]
-      const double sq0 = std::sqrt(Tz / 3.148);
-      const double sq1 = std::sqrt(Tz / 7.036e5);
-      const double alpha_si = Z * 7.982e-17 / (sq0 * std::pow(1.0 + sq0, 0.252) * std::pow(1.0 + sq1, 1.748));
-
-      // Mao, Kaastra & Badnell (2017, Table 2) Case A dimensionless <E_k> / (k_B T)
-      const double f_A = 8.655 * std::pow(T_eV_scaled, -0.5432) / (1.0 + 10.18 * std::pow(T_eV_scaled, -0.5342));
-      return f_A * KB_SI * T * alpha_si;
-    } else {
-      // Hui & Gnedin (1997) exact Z * alpha_H(T / Z^2) Case B rate [m^3 s^-1]
-      const double lam = 315614.0 / Tz;
-      const double alpha_si = Z * 2.753e-20 * std::pow(lam, 1.500) / std::pow(1.0 + std::pow(lam / 2.740, 0.407), 2.242);
-
-      // Mao, Kaastra & Badnell (2017, Table 2) Case B dimensionless <E_k> / (k_B T)
-      const double f_B = 2.560 * std::pow(T_eV_scaled, -0.4230) / (1.0 + 2.914 * std::pow(T_eV_scaled, -0.4191));
-      return f_B * KB_SI * T * alpha_si;
-    }
-  };
-
-  // 3. He+ Radiative Recombination Cooling Lambda (Verner96 + Mao et al. 2017)
-  auto get_Hep_recombination_cooling_rate = [](double T, double KB_SI, bool case_A) -> double {
-    const double sq0 = std::sqrt(T / 15.54);
-    const double sq1 = std::sqrt(T / 3.676e7);
-    const double alpha_HeI_A = 3.294e-17 / (sq0 * std::pow(1.0 + sq0, 0.309) * std::pow(1.0 + sq1, 1.691));
-
-    const double T_eV = T / 11604.518;
-    if (case_A) {
-      const double f_MKB17_A = 2.354 * std::pow(T_eV, -0.3367) *
-                               ((1.0 + 21.33 * std::pow(T_eV, -0.5675)) / (1.0 + 62.80 * std::pow(T_eV, -0.8875)));
-      return f_MKB17_A * KB_SI * T * alpha_HeI_A;
-    } else {
-      const double T4 = T * 1.0e-4;
-      const double alpha_1s_He = 1.54e-19 * std::pow(T4, -0.486) / (1.0 + std::pow(T / 3.0e5, 0.8));
-      const double alpha_HeI_B = std::max(0.0, alpha_HeI_A - alpha_1s_He);
-      const double f_MKB17_B = 1.011e4 * std::pow(T_eV, -1.348 - 4.330e-3 * std::log10(T_eV)) /
-                               (1.0 + 1.462e4 * std::pow(T_eV, -1.285));
-      return f_MKB17_B * KB_SI * T * alpha_HeI_B;
-    }
-  };
 
   // 4. Analytic [C II] 158 um + [O I] (63 + 145 um) fine-structure cooling
-  auto compute_fine_structure_metals = [&]() {
+    auto compute_fine_structure_metals = [&]() {
     if (temp > 5.0e4) {
       return 0.0;
     }
     const double n_H0 = n * h0; // m^-3
 
-
     // [C II] 158 um (H0 collisions at all T <= 5e4 K; e- collisions only <= 3000 K
     // so CHIANTI LineCoolingData handles e- collisions above 3000 K without double-counting)
-    const double q_CII_H0 = 8.0e-16 * std::pow(temp / 100.0, 0.07);
-    const double q_CII_e  = 3.8e-13 * std::pow(temp / 100.0, -0.5); // Tayal (2008) low-T match
-    const double A_CII    = 2.29e-6;
-    const double E_CII    = 1.259e-21;
+    const double A_CII = 2.29e-6;
+    const double E_CII = 1.259e-21;
     #ifdef HAS_CARBON
     const double x_Cplus = abund[CII];
     #else
     const double Z_scale = 1.0;
-    const double x_Cplus = 2.69e-4 * Z_scale;
+    double x_CII_frac = 1.0;
+    
+    const double jH = ionization_variables.get_mean_intensity(ION_H_n) * j_weight;
+    const double hH = ionization_variables.get_heating(HEATINGTERM_H);
+    if (jH > 0.0 && ne > 0.0) {
+      const double c_cgs = 2.99792458e10;
+      const double sigma_0 = 6.304e-18;
+      const double E_0_eV = 13.60;
+      const double E_excess_eV = std::max(0.0, (hH / jH) * 6.24150907e18);
+      const double sigma_avg = sigma_0 * std::pow(E_0_eV / (E_0_eV + E_excess_eV), 2.8);
+      const double ne_cgs = ne * 1.0e-6;
+      const double U_ion = (jH / sigma_avg) / (ne_cgs * c_cgs);
+      const double E_eff = 1.5 + std::max(0.0, E_excess_eV - 1.5) * (U_ion / (U_ion + 1.5e-3));
+      const double T_rec_scale = std::pow(std::max(3000.0, std::min(30000.0, temp)) / 8500.0, -0.7);
+
+      const double f_C3 = 0.009 + (0.990 - 0.009) * std::min(1.0, std::max(0.0, (E_eff - 1.72) / 0.59)) * (U_ion / (U_ion + 6.01e-04 * T_rec_scale));
+      x_CII_frac = 1.0 - f_C3 * (1.0 - h0);
+    } else {
+      x_CII_frac = 1.0 - sigmoid_weight(temp, 22000.0, 2500.0);
+    }
+    const double x_Cplus = 2.69e-4 * Z_scale * x_CII_frac;
     #endif
-    const double CII_coll_H = q_CII_H0 * n_H0;
-    const double CII_coll_e_used = (temp <= 3000.0) ? (q_CII_e * ne) : 0.0;
+
+    const double CII_coll_H = exc_rates.q_CII_H0 * n_H0;
+    const double CII_coll_e_all = exc_rates.q_CII_e * ne;
+    const double CII_coll_e_used = (temp <= 3000.0) ? CII_coll_e_all : 0.0;
     const double r_up_CII = (CII_coll_H + CII_coll_e_used) * 2.0 * std::exp(-91.2 / temp);
-    const double r_dn_CII = (CII_coll_H + q_CII_e * ne) + A_CII;
+    const double r_dn_CII = (CII_coll_H + CII_coll_e_all) + A_CII;
     const double cool_CII = (x_Cplus * n) * E_CII * A_CII * (r_up_CII / (r_up_CII + r_dn_CII));
 
     // [O I] 63 um + 145 um fine-structure (Hollenbach & McKee 1989 / Glover & Jappsen 2007)
-    const double q10_OI_H0 = 9.2e-17 * std::pow(temp / 100.0, 0.67);
-    const double q20_OI_H0 = 4.3e-17 * std::pow(temp / 100.0, 0.67);
-    const double A10_OI    = 8.91e-5;
-    const double E10_OI    = 3.144e-21; // 63.18 um (Delta E / k_B = 227.7 K)
-    const double E20_OI    = 4.509e-21; // 145.5 um (Delta E / k_B = 326.6 K)
+    const double A10_OI = 8.91e-5;
+    const double E10_OI = 3.144e-21; // 63.18 um (Delta E / k_B = 227.7 K)
+    const double E20_OI = 4.509e-21; // 145.5 um (Delta E / k_B = 326.6 K)
     #ifdef HAS_OXYGEN
     const double n_O0 = abund[OI] * n;
     #else
     const double n_O0 = (4.90e-4 * Z_scale * h0) * n;
     #endif
-    const double r_up_OI = (q10_OI_H0 * n_H0) * (3.0 / 5.0) * std::exp(-227.7 / temp);
-    const double r_dn_OI = (q10_OI_H0 * n_H0) + A10_OI;
+    const double r_up_OI = (exc_rates.q10_OI_H0 * n_H0) * (3.0 / 5.0) * std::exp(-227.7 / temp);
+    const double r_dn_OI = (exc_rates.q10_OI_H0 * n_H0) + A10_OI;
     const double cool_OI_63  = n_O0 * E10_OI * A10_OI * (r_up_OI / (r_up_OI + r_dn_OI));
-    const double cool_OI_145 = n_O0 * E20_OI * (q20_OI_H0 * n_H0) * 0.2 * std::exp(-326.6 / temp) / (1.0 + n_H0 / 5.0e11);
+    const double cool_OI_145 = n_O0 * E20_OI * (exc_rates.q20_OI_H0 * n_H0) * 0.2 * std::exp(-326.6 / temp) / (1.0 + n_H0 / 5.0e11);
     const double cool_OI = cool_OI_63 + cool_OI_145;
 
     return std::max(0.0, (cool_CII + cool_OI) / inverse_volume);
   };
 
-  // 5. Analytic non-equilibrium H & He cooling (bremsstrahlung + recombination + CHIANTI excitation)
+  // Analytic non-equilibrium H & He cooling (bremsstrahlung + recombination + CHIANTI excitation)
   auto compute_analytic_H_He_cooling = [&]() {
     if (ne <= 0.0) {
       return 0.0;
     }
-
     const double kB = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_BOLTZMANN);
-    const bool case_A = diffuse_field_present;
 
-    // Free-Free Bremsstrahlung (van Hoof et al. 2014 exact thermally averaged Gaunt factors)
-    const double gff_Z1 = get_van_hoof_gff(1, temp);
-    double P_ff = 1.42e-40 * gff_Z1 * sqrtT * nenhp;
-
-    // H+ Radiative Recombination Cooling (Z = 1, temp, case_A)
-    const double Lhp = nenhp * get_hydrogenic_recombination_cooling_rate(1, temp, case_A);
+    // H+ Free-Free Bremsstrahlung + Radiative Recombination (Case A when diffuse field is active)
+    double P_ff = 1.42e-40 * exc_rates.gff_Z1 * sqrtT * nenhp;
+    const double Lhp = nenhp * (diffuse_field_present ? exc_rates.recomb_Hp_A : exc_rates.recomb_Hp_B);
 
     // H I Collisional Excitation Cooling (CHIANTI lookup table)
-    const double loss_HI_coll_ex =
-        chianti_excitation_data.get_HI_cooling_rate(temp) * ne * (n * h0);
+    const double loss_HI_coll_ex = exc_rates.HI_exc * ne * (n * h0);
 
 #ifdef HAS_HELIUM
     const double hepp = std::max(0.0, 1.0 - he0 - hep);
     const double nenhepp = ne * hepp * n * AHe;
 
-    // Add He+ (Z=1) and He2+ (Z=2) free-free bremsstrahlung
-    const double gff_Z2 = get_van_hoof_gff(2, temp);
-    P_ff += 1.42e-40 * sqrtT * (gff_Z1 * nenhep + 4.0 * gff_Z2 * nenhepp);
+    // Add He+ (Z=1) and He2+ (Z=2) free-free bremsstrahlung once
+    P_ff += 1.42e-40 * sqrtT * (exc_rates.gff_Z1 * nenhep + 4.0 * exc_rates.gff_Z2 * nenhepp);
 
     // He+ Radiative + Dielectronic Recombination Cooling
-    const double Lhep_rad = nenhep * get_Hep_recombination_cooling_rate(temp, kB, case_A);
-    const double Lhep_dr  = 1.24e-26 * nenhep * std::pow(temp, -1.5) *
-                            std::exp(-470000.0 / temp) *
-                            (1.0 + 0.3 * std::exp(-94000.0 / temp));
+    const double Lhep_rad = nenhep * (diffuse_field_present ? exc_rates.recomb_Hep_A : exc_rates.recomb_Hep_B);
+    const double Lhep_dr  = nenhep * exc_rates.recomb_Hep_dr;
 
-    // He2+ Radiative Recombination Cooling (Z = 2, temp, always Case B)
-    const double Lhepp = nenhepp * get_hydrogenic_recombination_cooling_rate(2, temp, false);
+    // He2+ Radiative Recombination Cooling (Z = 2, always Case B since He II LyC is not transported)
+    const double Lhepp    = nenhepp * exc_rates.recomb_Hepp_B;
 
     // He I & He II Collisional Excitation Cooling (CHIANTI lookup tables)
-    const double loss_He0_coll_ex =
-        chianti_excitation_data.get_HeI_cooling_rate(temp) * ne * (he0 * n * AHe);
-    const double loss_Hep_coll_ex =
-        chianti_excitation_data.get_HeII_cooling_rate(temp) * ne * (hep * n * AHe);
+    const double loss_He0_coll_ex = exc_rates.HeI_exc * ne * (he0 * n * AHe);
+    const double loss_Hep_coll_ex = exc_rates.HeII_exc * ne * (hep * n * AHe);
 
     double h_he_loss = P_ff + Lhp + Lhep_rad + Lhep_dr + Lhepp +
                        loss_HI_coll_ex + loss_He0_coll_ex + loss_Hep_coll_ex;
@@ -1083,6 +1038,7 @@ if (_do_FUV_heating) {
 
     return std::max(0.0, h_he_loss / inverse_volume);
   };
+
 
 
   if (!radiative_cooling->is_metal_only()) {
@@ -1126,7 +1082,8 @@ if (_do_FUV_heating) {
     // The Cloudy cooling rates are being used for high-temperature coronal metals (w_cie),
     // blended smoothly across 20,000 - 35,000 K with low-T fine-structure & nebular lines (1 - w_cie).
     double metal_loss = 0.;
-    const double w_cie = sigmoid_weight(temp, 27500.0, 1875.0);
+    const double w_cie = tigress_sigmoid(temp, 20000.0, 35000.0, 10.0);
+
 
     if (use_cooling_tables) {
       // H/He-only mode (metal ions not tracked individually):
@@ -1144,15 +1101,21 @@ if (_do_FUV_heating) {
         const double x_hp = std::max(0.0, 1.0 - h0);
         if (temp > 3000.0) {
           double fixed_abund[LINECOOLINGDATA_NUMELEMENTS] = {0.0};
-          const double Z_scale = 1.0; // Use 0.67 for Lexington metallicities, 1.0 for solar
+          const double Z_scale = 0.67; // Use 0.67 for Lexington metallicities, 1.0 for solar (GASS10)
 
-          // Estimate ionization parameter U and spectral hardness from mean intensity & heating
+          // Default shares when jH == 0 or ne == 0 (singly ionized in H+ gas, neutral in H0 gas)
+          double f_C3 = 0.0, f_N3 = 0.0, f_O3 = 0.0, f_Ne3 = 0.0;
+          double f_S_hi = 0.0, f_S4_r = 0.0;
+          double f_C4_r = 0.0, f_N4_r = 0.0, f_S5_r = 0.0;
+          double f_O4_r = 0.0, f_O5_r = 0.0;
+          double f_Ne4_r = 0.0, f_Ne5_r = 0.0, f_Ne6_r = 0.0;
+
           const double jH = ionization_variables.get_mean_intensity(ION_H_n) * j_weight;
-          double f_p = 1.0, f_pp = 0.0, f_o4 = 0.0, f_ne4 = 0.0, f_ne5 = 0.0;
+
           if (jH > 0.0 && ne > 0.0) {
             const double hH = ionization_variables.get_heating(HEATINGTERM_H);
-            const double E_0 = 2.178703e-18;
-            const double cross_section_0 = 6.304e-22;
+            const double E_0 = 2.178703e-18;          // 13.60 eV in Joules
+            const double cross_section_0 = 6.304e-22; // m^2 (threshold H I cross-section at 13.60 eV)
             const double c = PhysicalConstants::get_physical_constant(PHYSICALCONSTANT_LIGHTSPEED);
 
             const double E_excess = std::max(0.0, hH / jH);
@@ -1162,38 +1125,76 @@ if (_do_FUV_heating) {
 
             const double U_ion = jH / (average_H_cross_section * ne * c);
             const double E_excess_eV = E_excess / 1.602176634e-19;
-            const double f_hardness = std::min(1.0, std::max(0.0, (E_excess_eV - 2.5) / 3.5));
-            const double f_hard_54  = std::min(1.0, std::max(0.0, (E_excess_eV - 41.0) / 30.0));
-            const double f_hard_84  = std::min(1.0, std::max(0.0, (E_excess_eV - 84.0) / 50.0));
+            const double E_eff = 1.5 + std::max(0.0, E_excess_eV - 1.5) * (U_ion / (U_ion + 1.5e-3));
+            const double T_rec_scale = std::pow(std::max(3000.0, std::min(30000.0, temp)) / 8500.0, -0.7);
 
-            const double u_factor = U_ion / (U_ion + 3.0e-3);
-            f_pp  = 0.60 * f_hardness * u_factor;
-            f_p   = 1.0 - f_pp;
-            f_o4  = 0.50 * f_hard_54 * u_factor * f_pp;
-            f_ne4 = 0.45 * f_hard_54 * u_factor * f_pp;
-            f_ne5 = 0.35 * f_hard_84 * u_factor * f_ne4;
+            // Calibrated WMBasic element-by-element ionization shares (Joint H II + DIG Fit)
+            f_C3   = 0.027 + (0.952 - 0.027) * std::min(1.0, std::max(0.0, (E_eff - 1.12) / 1.23)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_N3   = 0.030 + (0.946 - 0.030) * std::min(1.0, std::max(0.0, (E_eff - 1.43) / 0.91)) * (U_ion / (U_ion + 1.52e-04 * T_rec_scale));
+            f_O3   = 0.029 + (0.916 - 0.029) * std::min(1.0, std::max(0.0, (E_eff - 1.66) / 0.98)) * (U_ion / (U_ion + 5.97e-05 * T_rec_scale));
+            f_Ne3  = 0.030 + (0.907 - 0.030) * std::min(1.0, std::max(0.0, (E_eff - 1.62) / 1.31)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_S_hi = 0.021 + (0.935 - 0.021) * std::min(1.0, std::max(0.0, (E_eff - 0.72) / 1.13)) * (U_ion / (U_ion + 1.00e-05 * T_rec_scale));
+            f_S4_r = 0.003 + (0.476 - 0.003) * std::min(1.0, std::max(0.0, (E_eff - 2.20) / 1.94)) * (U_ion / (U_ion + 2.24e-03 * T_rec_scale));
+
+            // High-ionization shares for 54 - 284 eV
+            if (E_excess_eV > 33.6) {
+              const double u_hi = U_ion / (U_ion + 1.5e-2 * T_rec_scale);
+              f_C4_r = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 34.3) / 60.0)) * u_hi;
+              f_N4_r = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 33.8) / 80.0)) * u_hi;
+              f_S5_r = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 33.6) / 75.0)) * u_hi;
+            }
+
+            if (E_excess_eV > 40.0) {
+              const double u_xuv = U_ion / (U_ion + 3.16e-02 * T_rec_scale);
+              f_O4_r  = 0.90 * std::min(1.0, std::max(0.0, (E_excess_eV - 41.3) / 70.0)) * u_xuv;
+              f_O5_r  = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 63.8) / 90.0)) * u_xuv;
+
+              f_Ne4_r = 0.90 * std::min(1.0, std::max(0.0, (E_excess_eV - 49.9) / 80.0)) * u_xuv;
+              f_Ne5_r = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 83.5) / 90.0)) * u_xuv;
+              f_Ne6_r = 0.85 * std::min(1.0, std::max(0.0, (E_excess_eV - 112.6) / 120.0)) * u_xuv;
+            }
           }
 
-          const double xZ = x_hp * Z_scale;
-          // Include C II above 3000 K for 5-level e- impact cooling (158 um + UV 2326 A)
-          fixed_abund[CII]   = 2.69e-4 * Z_scale;
-          fixed_abund[NII]   = f_p * (6.76e-5 * xZ);
-          fixed_abund[OII]   = f_p * (4.90e-4 * xZ);
-          fixed_abund[NeII]  = f_p * (8.51e-5 * xZ);
-          fixed_abund[SII]   = (1.0 - 0.8 * f_pp) * (1.32e-5 * xZ);
-          if (f_pp > 0.0) {
-            fixed_abund[NIII]  = f_pp * (6.76e-5 * xZ);
-            fixed_abund[OIII]  = (f_pp - f_o4) * (4.90e-4 * xZ);
-            fixed_abund[OIV]   = f_o4 * (4.90e-4 * xZ);
-            fixed_abund[NeIII] = (f_pp - f_ne4) * (8.51e-5 * xZ);
-            fixed_abund[NeIV]  = (f_ne4 - f_ne5) * (8.51e-5 * xZ);
-            fixed_abund[NeV]   = f_ne5 * (8.51e-5 * xZ);
-            fixed_abund[SIII]  = (0.8 * f_pp) * (1.32e-5 * xZ);
-          }
+          const double x_h0 = std::max(0.0, 1.0 - x_hp);
+
+          const double f_S_hi_plus = f_S_hi * f_S4_r;
+          const double f_S4        = f_S_hi_plus * (1.0 - f_S5_r);
+          const double f_S3        = f_S_hi - f_S_hi_plus;
+          const double f_S2        = 1.0 - f_S_hi;
+
+          const double A_C        = 2.69e-4 * Z_scale;
+          fixed_abund[CII]        = A_C * (x_h0 + (1.0 - f_C3) * x_hp);
+          fixed_abund[CIII]       = A_C * (f_C3 * (1.0 - f_C4_r)) * x_hp;
+
+          const double A_N        = 6.76e-5 * Z_scale;
+          fixed_abund[NI]         = A_N * x_h0;
+          fixed_abund[NII]        = A_N * (1.0 - f_N3) * x_hp;
+          fixed_abund[NIII]       = A_N * (f_N3 * (1.0 - f_N4_r)) * x_hp;
+
+          const double A_O        = 4.90e-4 * Z_scale;
+          const double f_O_hi     = f_O3 * f_O4_r;
+          fixed_abund[OI]         = A_O * x_h0;
+          fixed_abund[OII]        = A_O * (1.0 - f_O3) * x_hp;
+          fixed_abund[OIII]       = A_O * (f_O3 - f_O_hi) * x_hp;
+          fixed_abund[OIV]        = A_O * (f_O_hi * (1.0 - f_O5_r)) * x_hp;
+
+          const double A_Ne       = 8.51e-5 * Z_scale;
+          const double f_Ne_4plus = f_Ne3 * f_Ne4_r;
+          const double f_Ne_5plus = f_Ne_4plus * f_Ne5_r;
+          fixed_abund[NeII]       = A_Ne * (1.0 - f_Ne3) * x_hp;
+          fixed_abund[NeIII]      = A_Ne * (f_Ne3 - f_Ne_4plus) * x_hp;
+          fixed_abund[NeIV]       = A_Ne * (f_Ne_4plus - f_Ne_5plus) * x_hp;
+          fixed_abund[NeV]        = A_Ne * (f_Ne_5plus * (1.0 - f_Ne6_r)) * x_hp;
+
+          const double A_S        = 1.32e-5 * Z_scale;
+          fixed_abund[SII]        = A_S * (x_h0 + f_S2 * x_hp);
+          fixed_abund[SIII]       = A_S * (f_S3 * x_hp);
+          fixed_abund[SIV]        = A_S * (f_S4 * x_hp);
 
           const double line_cool = (line_cooling_table == nullptr)
                                        ? line_cooling_data.get_cooling(temp, ne, fixed_abund)
                                        : line_cooling_table->get_cooling(temp, ne, fixed_abund);
+
           cool_neb = std::max(0.0, line_cool * n / inverse_volume);
         }
 
@@ -1222,6 +1223,7 @@ if (_do_FUV_heating) {
         if ((_do_FUV_heating || ionization_variables.get_cosmic_ray_ionization_rate() > 0.0) && temp <= 5.0e4) {
           cool_fs = compute_fine_structure_metals();
         }
+
         const double cool_line = (temp > 3000.0)
             ? std::max(0.0, ((line_cooling_table == nullptr)
                                  ? line_cooling_data.get_cooling(temp, ne, abund)
@@ -1315,51 +1317,52 @@ double abund[LINECOOLINGDATA_NUMELEMENTS] = {};
   
 #ifdef HAS_CARBON
   // carbon
-    abund[CII] = abundances.get_abundance(ELEMENT_C) *
-                 ionization_variables.get_ionic_fraction(ION_C_p1);
-    abund[CIII] = abundances.get_abundance(ELEMENT_C) *
-                  ionization_variables.get_ionic_fraction(ION_C_p2);
+  abund[CII]  = abundances.get_abundance(ELEMENT_C) *
+                ionization_variables.get_ionic_fraction(ION_C_p1);
+  abund[CIII] = abundances.get_abundance(ELEMENT_C) *
+                ionization_variables.get_ionic_fraction(ION_C_p2);
 #endif
 
 #ifdef HAS_NITROGEN
-    abund[NI] = abundances.get_abundance(ELEMENT_N)*
-                ionization_variables.get_ionic_fraction(ION_N_n) ;
-    abund[NII] = abundances.get_abundance(ELEMENT_N) *
-                 ionization_variables.get_ionic_fraction(ION_N_p1);    
-    abund[NIII] = abundances.get_abundance(ELEMENT_N) *
-                  ionization_variables.get_ionic_fraction(ION_N_p2);
+  abund[NI]   = abundances.get_abundance(ELEMENT_N) *
+                ionization_variables.get_ionic_fraction(ION_N_n);
+  abund[NII]  = abundances.get_abundance(ELEMENT_N) *
+                ionization_variables.get_ionic_fraction(ION_N_p1);
+  abund[NIII] = abundances.get_abundance(ELEMENT_N) *
+                ionization_variables.get_ionic_fraction(ION_N_p2);
 #endif
 
 #ifdef HAS_OXYGEN
-    abund[OI] = abundances.get_abundance(ELEMENT_O) *
+  abund[OI]   = abundances.get_abundance(ELEMENT_O) *
                 ionization_variables.get_ionic_fraction(ION_O_n);
-    abund[OII] = abundances.get_abundance(ELEMENT_O) *
-                 ionization_variables.get_ionic_fraction(ION_O_p1);
-    abund[OIII] = abundances.get_abundance(ELEMENT_O) *
-                  ionization_variables.get_ionic_fraction(ION_O_p2);
-    abund[OIV] = abundances.get_abundance(ELEMENT_O) *
-                 ionization_variables.get_ionic_fraction(ION_O_p3);
+  abund[OII]  = abundances.get_abundance(ELEMENT_O) *
+                ionization_variables.get_ionic_fraction(ION_O_p1);
+  abund[OIII] = abundances.get_abundance(ELEMENT_O) *
+                ionization_variables.get_ionic_fraction(ION_O_p2);
+  abund[OIV]  = abundances.get_abundance(ELEMENT_O) *
+                ionization_variables.get_ionic_fraction(ION_O_p3);
 #endif
 
 #ifdef HAS_NEON
-    abund[NeII] = abundances.get_abundance(ELEMENT_Ne) *
-                  ionization_variables.get_ionic_fraction(ION_Ne_p1);
-    abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
-                   ionization_variables.get_ionic_fraction(ION_Ne_p2);
-    abund[NeIV] = abundances.get_abundance(ELEMENT_Ne) *
-                  ionization_variables.get_ionic_fraction(ION_Ne_p3);
-    abund[NeV] = abundances.get_abundance(ELEMENT_Ne) *
+  abund[NeII]  = abundances.get_abundance(ELEMENT_Ne) *
+                 ionization_variables.get_ionic_fraction(ION_Ne_p1);
+  abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
+                 ionization_variables.get_ionic_fraction(ION_Ne_p2);
+  abund[NeIV]  = abundances.get_abundance(ELEMENT_Ne) *
+                 ionization_variables.get_ionic_fraction(ION_Ne_p3);
+  abund[NeV]   = abundances.get_abundance(ELEMENT_Ne) *
                  ionization_variables.get_ionic_fraction(ION_Ne_p4);
 #endif
 
 #ifdef HAS_SULPHUR
-    abund[SII] = abundances.get_abundance(ELEMENT_S) *
-                 ionization_variables.get_ionic_fraction(ION_S_p1);
-    abund[SIII] = abundances.get_abundance(ELEMENT_S) *
-                  ionization_variables.get_ionic_fraction(ION_S_p2);
-    abund[SIV] = abundances.get_abundance(ELEMENT_S) *
-                 ionization_variables.get_ionic_fraction(ION_S_p3);
+  abund[SII]  = abundances.get_abundance(ELEMENT_S) *
+                ionization_variables.get_ionic_fraction(ION_S_p1);
+  abund[SIII] = abundances.get_abundance(ELEMENT_S) *
+                ionization_variables.get_ionic_fraction(ION_S_p2);
+  abund[SIV]  = abundances.get_abundance(ELEMENT_S) *
+                ionization_variables.get_ionic_fraction(ION_S_p3);
 #endif
+
 
 double clock = 0.0;
 double max_frac = 0.001;
@@ -1506,8 +1509,6 @@ inline static void do_cooling(IonizationVariables &ionization_variables,
                  ionization_variables.get_ionic_fraction(ION_O_p1);
     abund[OIII] = abundances.get_abundance(ELEMENT_O) *
                   ionization_variables.get_ionic_fraction(ION_O_p2);
-    abund[OIV] = abundances.get_abundance(ELEMENT_O) *
-                 ionization_variables.get_ionic_fraction(ION_O_p3);
 #endif
 
 #ifdef HAS_NEON
@@ -1515,10 +1516,6 @@ inline static void do_cooling(IonizationVariables &ionization_variables,
                   ionization_variables.get_ionic_fraction(ION_Ne_p1);
     abund[NeIII] = abundances.get_abundance(ELEMENT_Ne) *
                    ionization_variables.get_ionic_fraction(ION_Ne_p2);
-    abund[NeIV] = abundances.get_abundance(ELEMENT_Ne) *
-                  ionization_variables.get_ionic_fraction(ION_Ne_p3);
-    abund[NeV] = abundances.get_abundance(ELEMENT_Ne) * 
-                 ionization_variables.get_ionic_fraction(ION_Ne_p4);
 #endif
 
 #ifdef HAS_SULPHUR
@@ -1841,6 +1838,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   const int_fast32_t number_of_steps =
       parser.get_value< int_fast32_t >("number-of-steps");
 
+  
+  const double unit_minute = 60.;
+
   // second: initialize the parameters that are read in from static files
   // these files should be configured by CMake and put in a location that is
   // stored in a CMake configured header
@@ -1884,7 +1884,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
   const bool _include_shock_diffuse_photons = params->get_value< bool >(
       "TaskBasedRadiationHydrodynamicsSimulation:include shock diffuse photons", true);
-
 
   const bool _skip_hydro_step = params->get_value< bool >(
       "TaskBasedRadiationHydrodynamicsSimulation:skip hydro step", false);
@@ -2239,7 +2238,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           HeliumDiffusePhotonSourceDistributionFactory::restart(*restart_reader, *recombination_rates, *cross_sections, abundances, log);
       #endif
     }
-    combinedsourcedistribution = new CombinedDiffuseSources(*cross_sections, radiative_cooling);
   } else {
     if (restart_reader != nullptr) {
       cmac_warning("Restart file contains diffuse photon source distribution, but "
@@ -2247,7 +2245,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                    "photon source distribution will be ignored.");
     }
   }
-  
+  if (_time_dependent_diffuse_field_flag || _include_shock_diffuse_photons) {
+    combinedsourcedistribution = new CombinedDiffuseSources(*cross_sections, radiative_cooling);
+  }
+      
 
   PhotonSourceSpectrum *spectrum = PhotonSourceSpectrumFactory::generate(
       "PhotonSourceSpectrum", *params, log);
@@ -2422,6 +2423,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     // NO DIFFUSE FIELD
     std::cout << "No time dependent diffuse photon sources provided." << std::endl;
 
+    bool stellar_updated = false;
+    stellar_updated |= sourcedistribution->update(grid_creator, 0.);
+    stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, 0.);
+    if (stellar_updated) {
+      std::cout << "Stellar photon sources updated." << std::endl;
+    }
     temperature_calculator = new TemperatureCalculator(
         sourcedistribution->get_total_luminosity(), abundances, line_cooling_data,
         *recombination_rates, charge_transfer_rates, collisional_rates,
@@ -2443,7 +2450,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         hydrogendiffusesourcedistribution,
         heliumdiffusesourcedistribution,
         grid_creator,
-        0.0);
+        0.0, true);
 
    const double diffuse_luminosity =
         combinedsourcedistribution->get_total_diffuse_luminosity();
@@ -2457,6 +2464,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     } else {
       std::cout << "Both stellar and diffuse photon sources provided." << std::endl;
       std::cout << " Combined diffuse luminosity: " << diffuse_luminosity << std::endl;
+      bool stellar_updated = false;
+      stellar_updated |= sourcedistribution->update(grid_creator, 0.);
+      stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, 0.);
+      if (stellar_updated) {
+        std::cout << "Stellar photon sources updated." << std::endl;
+      }
       temperature_calculator = new TemperatureCalculator(
           sourcedistribution->get_total_luminosity() + diffuse_luminosity,
           abundances, line_cooling_data,
@@ -2464,7 +2477,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           radiative_cooling, *params, log);
     }
   }
-
 
   galactic_shearing_box.validate_boundaries(
       simulation_box.get_periodicity(), *grid_creator);
@@ -2603,16 +2615,28 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
   }
 
 
-  if (do_self_gravity) {
+    if (do_self_gravity) {
       const size_t num_orig_subgrids = grid_creator->number_of_original_subgrids();
       const size_t total_cells =
           (num_orig_subgrids > 0)
               ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
               : 0;
 
+      const CoordinateVector<bool> box_periodicity =
+          params->get_value<CoordinateVector<bool>>(
+              "SimulationBox:periodicity",
+              CoordinateVector<bool>(false, false, false));
+
       BarnesHutTree tree(simulation_box.get_box().get_sides(),
                          simulation_box.get_box().get_anchor(),
-                         self_grav_theta, total_cells);
+                         self_grav_theta, total_cells,
+                         std::array<bool, 3>{box_periodicity.x(),
+                                             box_periodicity.y(),
+                                   box_periodicity.z()},
+                         galactic_shearing_box.gravity_shear_shift(
+                           simulation_box.get_box(), 0.0));
+
+
       tree.build_parallel(grid_creator);
 
       AtomicValue< size_t > igrid(0);
@@ -2638,6 +2662,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         }
       }
     }
+
 
 
   if (sourcedistribution != nullptr) {
@@ -2693,7 +2718,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     sourcedistribution->done_stellar_feedback();
   }
  }
+  double t_prev_output = omp_get_wtime();
   if (write_output && restart_reader == nullptr && hydro_firstsnap == 0) {
+    
     time_logger.start("snapshot");
     if (_restart_flag == true) { // mgb edit 14.11.2025
       writer->write(*grid_creator, _restart_iteration, *params, _restart_time);
@@ -2971,21 +2998,25 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
       if (radiation_due) ++hydro_lastrad;
       refresh_chemistry_radiation = false;
 
-    if(sourcedistribution != nullptr || combinedsourcedistribution != nullptr) {
+      if (sourcedistribution != nullptr || combinedsourcedistribution != nullptr) {
 
-    const double stellar_luminosity = sourcedistribution->get_total_luminosity();
+      const double stellar_luminosity =
+          (sourcedistribution != nullptr) ? sourcedistribution->get_total_luminosity() : 0.0;
 
-
-    bool has_active_source = false;
-    for (photonsourcenumber_t isource = 0;
-         isource < sourcedistribution->get_number_of_sources(); ++isource) {
-      if (simulation_box.get_box().inside(
-              sourcedistribution->get_position(isource))) {
-        has_active_source = true;
-        break;
+      bool has_active_source = false;
+      if (sourcedistribution != nullptr) {
+        for (photonsourcenumber_t isource = 0;
+             isource < sourcedistribution->get_number_of_sources(); ++isource) {
+          if (simulation_box.get_box().inside(
+                  sourcedistribution->get_position(isource))) {
+            has_active_source = true;
+            break;
+          }
+        }
       }
-    }
+
     if (hydrogendiffusesourcedistribution != nullptr) {
+      hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
       bool has_active_diffuse_H_sources = false;
       for (photonsourcenumber_t diffuse_H_isource = 0;
            diffuse_H_isource < hydrogendiffusesourcedistribution->get_number_of_diffuse_sources();
@@ -3000,6 +3031,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     }
     
     if (heliumdiffusesourcedistribution != nullptr) {
+      heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
       bool has_active_diffuse_He_sources = false;
       for (photonsourcenumber_t diffuse_He_isource = 0;
            diffuse_He_isource < heliumdiffusesourcedistribution->get_number_of_diffuse_sources();
@@ -3015,7 +3047,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
     // check if the shock/cooling channels have spawned any diffuse sources
     if (combinedsourcedistribution != nullptr &&
-        _time_dependent_diffuse_field_flag  && _include_shock_diffuse_photons) {
+        (_time_dependent_diffuse_field_flag  || _include_shock_diffuse_photons)) {
       combinedsourcedistribution->cache_shock_sources(grid_creator);
       bool has_active_diff_source = false;
       if (combinedsourcedistribution->get_total_cached_shock_photons() > 0. ) {
@@ -3027,7 +3059,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
     if (has_active_source) {
       // Time-dependent ionization with a time-dependent diffuse field component
-      if (_time_dependent_diffuse_field_flag) {
+      if (_time_dependent_diffuse_field_flag || _include_shock_diffuse_photons) {
           time_logger.start("radiation transfer");
           const double t0 = omp_get_wtime();
           std::cout<<"Starting radiation transfer at time = " << t0 << std::endl;
@@ -3060,6 +3092,44 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
             stop_parallel_timing_block();
           }
 
+             {
+            AtomicValue< size_t > igrid(0);
+            start_parallel_timing_block();
+  #ifdef HAVE_OPENMP
+  #pragma omp parallel default(shared)
+  #endif
+            // STORE A COPY OF THE TIMESTEPS ORIGINAL IONIZATION STRUCTURE 
+            while (igrid.value() < grid_creator->number_of_original_subgrids()) {
+              const size_t this_igrid = igrid.post_increment();
+              if (this_igrid < grid_creator->number_of_original_subgrids()) {
+                HydroDensitySubGrid &subgrid =
+                    *grid_creator->get_subgrid(this_igrid);
+                  for (auto cellit = subgrid.begin(); cellit != subgrid.end();
+                    ++cellit) {
+                      if (_throttle_ion_state || _time_dependent_ionization) {
+                        cellit.get_ionization_variables().copy_previous_fractions();
+                        const double x_h0  = cellit.get_ionization_variables().get_ionic_fraction(ION_H_n);
+                        const double x_hp  = std::max(0.0, 1.0 - x_h0);
+                        #ifdef HAS_HELIUM
+                        const double AHe   = abundances.get_abundance(ELEMENT_He);
+                        const double x_he0 = cellit.get_ionization_variables().get_ionic_fraction(ION_He_n);
+                        const double x_hep = cellit.get_ionization_variables().get_ionic_fraction(ION_He_p1);
+                        const double x_hepp = std::max(0.0, 1.0 - x_he0 - x_hep);
+                        const double ne_over_nH = x_hp + AHe * (x_hep + 2.0 * x_hepp);
+                        cellit.get_ionization_variables().set_squared_ionized_fraction(ION_H_n, x_hp * ne_over_nH);
+                        cellit.get_ionization_variables().set_squared_ionized_fraction(ION_He_n, x_hep * ne_over_nH);
+                        #else
+                        cellit.get_ionization_variables().set_squared_ionized_fraction(ION_H_n, x_hp * x_hp);
+                        #endif
+                      }
+                    }
+                  }
+                }
+              stop_parallel_timing_block();
+          }       
+
+          double prev_ionized_mass = -1.0;
+          double prev_diffuse_lum = -1.0;
 
           // START OF ITERATION LOOP
           for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
@@ -3073,45 +3143,44 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             // reset the diffuse field variables
             if (reemission_handler != nullptr) {
-              AtomicValue< size_t > igrid(0);
+              const size_t num_actual = grid_creator->number_of_actual_subgrids();
               start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  auto gridit = grid_creator->get_subgrid(this_igrid);
-                  for (auto cellit = (*gridit).begin(); cellit != (*gridit).end();
-                      ++cellit) {
-                    IonizationVariables &vars = cellit.get_ionization_variables();
-                    reemission_handler->set_reemission_probabilities(vars);
-                  }
+#ifdef HAVE_OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+              for (size_t this_igrid = 0; this_igrid < num_actual; ++this_igrid) {
+                auto gridit = grid_creator->get_subgrid(this_igrid);
+                for (auto cellit = (*gridit).begin(); cellit != (*gridit).end();
+                     ++cellit) {
+                  IonizationVariables &vars = cellit.get_ionization_variables();
+                  reemission_handler->set_reemission_probabilities(vars);
                 }
               }
               stop_parallel_timing_block();
             }
 
+
             // UPDATE DIFFUSE SOURCES FOR NEXT ITERATION
 
             bool diffuse_updated = false;
-            if (hydrogendiffusesourcedistribution != nullptr) {
-              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
-            //  std::cout << "Hydrogen diffuse lum: " << hydrogendiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
-            }
             bool helium_diffuse_updated = false;
-            if (heliumdiffusesourcedistribution != nullptr) {
-              helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
-            //  std::cout << "Helium diffuse lum: " << heliumdiffusesourcedistribution->get_total_diffuse_luminosity() << std::endl;
-            }
+            const bool skip_h_he_update =
+                (combinedsourcedistribution != nullptr && combinedsourcedistribution->is_loaded_from_restart());
 
+            if (!skip_h_he_update && hydrogendiffusesourcedistribution != nullptr) {
+              diffuse_updated = hydrogendiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            }
+            if (!skip_h_he_update && heliumdiffusesourcedistribution != nullptr) {
+              helium_diffuse_updated = heliumdiffusesourcedistribution->update(grid_creator, current_time - lastrad_time);
+            }
 
             if (combinedsourcedistribution != nullptr) {
-              combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time);
+              const bool last_loop = (iloop == nloop - 1) ? true : false;
+              combinedsourcedistribution->build_combined_sources(hydrogendiffusesourcedistribution, heliumdiffusesourcedistribution, grid_creator,  current_time - lastrad_time, last_loop);
             //  std::cout << "Combined diffuse lum: " << combinedsourcedistribution->get_total_diffuse_luminosity() << std::endl;
             }
- 
-           // update subgrid copies
+             
+            // update subgrid copies
             const size_t levelsize = grid_creator->number_of_original_subgrids();
             std::vector< uint_fast8_t > levels(levelsize, 0);
 
@@ -3146,13 +3215,11 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                    isource_d < number_of_diffuse; ++isource_d) {
                 const size_t diffuse_subgrid_index =
                     combinedsourcedistribution->get_diffuse_subgrid_index(isource_d);
-                if (levels[diffuse_subgrid_index] == 0) {
-                  levels[diffuse_subgrid_index] = source_copy_level;
-                }
+                levels[diffuse_subgrid_index] = source_copy_level;
               }
             }
 
-            // Impose copy restrictions 
+            // Impose copy restrictions
             {
               uint_fast8_t max_level = 0;
               #ifdef HAVE_OPENMP
@@ -3182,18 +3249,20 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             grid_creator->update_copies(levels);
 
+            
+            // UPDATE BUFFERS AND RESET INTENSITIES
             {
               const size_t num_actual = grid_creator->number_of_actual_subgrids();
               start_parallel_timing_block();
               #ifdef HAVE_OPENMP
-              #pragma omp parallel for schedule(dynamic, 4)
+              #pragma omp parallel for schedule(static)
               #endif
               for (size_t this_igrid = 0; this_igrid < num_actual; ++this_igrid) {
-                HydroDensitySubGrid &subgrid =
-                    *grid_creator->get_subgrid(this_igrid);
+                HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
                 for (int ingb = 0; ingb < TRAVELDIRECTION_NUMBER; ++ingb) {
                   subgrid.set_active_buffer(ingb, NEIGHBOUR_OUTSIDE);
                 }
+                subgrid.reset_intensities();
               }
               stop_parallel_timing_block();
             }
@@ -3203,26 +3272,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             const double td = omp_get_wtime();
             std::cout << "diffuse updated (" << (td-t0) << " s)." << std::endl;
-
-            grid_creator->update_copy_properties();
-
-            // reset mean intensity counters
-            {
-              AtomicValue< size_t > igrid(0);
-              start_parallel_timing_block();
-  #ifdef HAVE_OPENMP
-  #pragma omp parallel default(shared)
-  #endif
-              while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-                const size_t this_igrid = igrid.post_increment();
-                if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                  auto gridit = grid_creator->get_subgrid(this_igrid);
-                  (*gridit).reset_intensities();
-                }
-              }
-              stop_parallel_timing_block();
-            }
-            
 
             // reset the photon source information
            // stellar_photon_source.reset();
@@ -3327,26 +3376,34 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                   new DistributedSourceType(diffuse_packets, *combinedsourcedistribution,
                                             *grid_creator));
 
-              std::map< size_t, std::vector< size_t > > sources_by_subgrid;
+              const size_t num_subgrids = grid_creator->number_of_actual_subgrids();
+              std::vector< std::vector< size_t > > sources_by_subgrid(num_subgrids);
 
-              for (size_t source = 0;
-                   source < diffuse_photon_source->get_number_of_sources();
-                   ++source) {
+              const size_t num_sources = diffuse_photon_source->get_number_of_sources();
+              for (size_t source = 0; source < num_sources; ++source) {
                 if (diffuse_photon_source->get_number_of_batches(
                         source, PHOTONBUFFER_SIZE) > 0) {
-                  sources_by_subgrid[diffuse_photon_source->get_subgrid(source)]
-                      .push_back(source);
+                  const size_t subgrid_id = diffuse_photon_source->get_subgrid(source);
+                  sources_by_subgrid[subgrid_id].push_back(source);
                 }
               }
 
+              diffuse_batches.reserve(
+                  (diffuse_packets / PHOTONBUFFER_SIZE) + num_subgrids);
+
               uint_fast64_t number_of_diffuse_photons_done = 0;
 
-              for (const auto &group : sources_by_subgrid) {
+              for (size_t subgrid_id = 0; subgrid_id < num_subgrids; ++subgrid_id) {
+                const auto &subgrid_sources = sources_by_subgrid[subgrid_id];
+                if (subgrid_sources.empty()) {
+                  continue;
+                }
+
                 DiffusePhotonBatch batch;
-                batch.subgrid = group.first;
+                batch.subgrid = subgrid_id;
                 batch.sources.reserve(PHOTONBUFFER_SIZE);
 
-                for (const size_t source : group.second) {
+                for (const size_t source : subgrid_sources) {
                   while (true) {
                     const size_t count = diffuse_photon_source->get_photon_batch(
                         source, PHOTONBUFFER_SIZE - batch.sources.size());
@@ -3361,7 +3418,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     if (batch.sources.size() == PHOTONBUFFER_SIZE) {
                       diffuse_batches.push_back(std::move(batch));
                       batch = DiffusePhotonBatch{};
-                      batch.subgrid = group.first;
+                      batch.subgrid = subgrid_id;
                       batch.sources.reserve(PHOTONBUFFER_SIZE);
                     }
                   }
@@ -3388,20 +3445,42 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 shared_queue->add_task(task_index);
               }
             }
+
             
             const double tdis = omp_get_wtime();
             std::cout << "dispatched (" << (tdis-t0) << " s)." << std::endl;
 
-            AtomicValue< bool > global_run_flag(true);
-            AtomicValue< uint_fast64_t > num_photon_done(0);
-            AtomicValue< uint_fast32_t > active_photon_tasks(0);
-            AtomicValue< uint_fast32_t > scheduler_calls(0);
-            AtomicValue< uint_fast64_t > stalled_polls(0);
-            AtomicValue< bool > recovery_requested(false);
-            AtomicValue< bool > recovery_lock(false);
-            AtomicValue< uint_fast32_t > dependency_recoveries(0);
-            const uint_fast64_t stalled_poll_limit =
-                1000000 * static_cast< uint_fast64_t >(num_thread);
+          // Cap MCRT threads at 84 to avoid scheduler contentions
+          const uint_fast32_t max_mcrt_threads = std::min< uint_fast32_t >(num_thread, 64);
+          uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(max_mcrt_threads, 24);
+
+          if (sourcedistribution != nullptr && sourcedistribution->get_number_of_sources() > 0) {
+            std::vector< size_t > star_subgrids;
+            const size_t n_src = sourcedistribution->get_number_of_sources();
+            star_subgrids.reserve(n_src);
+            for (size_t isrc = 0; isrc < n_src; ++isrc) {
+              star_subgrids.push_back(isrc);
+            }
+            std::sort(star_subgrids.begin(), star_subgrids.end());
+            const uint_fast32_t unique_subgrids = static_cast< uint_fast32_t >(
+                std::unique(star_subgrids.begin(), star_subgrids.end()) - star_subgrids.begin());
+            mcrt_threads = std::min< uint_fast32_t >(
+                max_mcrt_threads,
+                std::max< uint_fast32_t >(24, 4 * unique_subgrids));
+          }
+
+
+          AtomicValue< bool > global_run_flag(true);
+          AtomicValue< uint_fast64_t > num_photon_done(0);
+          AtomicValue< uint_fast32_t > active_photon_tasks(0);
+          AtomicValue< uint_fast32_t > scheduler_calls(0);
+          AtomicValue< uint_fast64_t > stalled_polls(0);
+          AtomicValue< bool > recovery_requested(false);
+          AtomicValue< bool > recovery_lock(false);
+          AtomicValue< uint_fast32_t > dependency_recoveries(0);
+          const uint_fast64_t stalled_poll_limit =
+              1000000 * static_cast< uint_fast64_t >(mcrt_threads);
+
 
           // create task contexts
           TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
@@ -3427,6 +3506,17 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     *combinedsourcedistribution, active_statistics, diffuse_batches, frequency_uniform_fraction);
           }
 
+          // ON-THE-FLY PHYSICAL RECOMBINATION RE-EMISSION (when time-dependent diffuse is off)
+          if (reemission_handler && !_time_dependent_diffuse_field_flag) {
+            task_contexts[TASKTYPE_PHOTON_REEMIT] =
+                new PhotonReemitTaskContext<
+                    HydroDensitySubGrid,
+                    DensitySubGridCreator< HydroDensitySubGrid > >(
+                    *buffers, random_generators, *reemission_handler,
+                    abundances, *cross_sections, *grid_creator, *tasks,
+                    num_photon_done, active_statistics);
+          }
+
           task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
               new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
                   *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
@@ -3440,14 +3530,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           std::cout << "tasks defined (" << (ttas-t0) << " s)." << std::endl;
 
           Scheduler scheduler(*tasks, queues, *shared_queue);
-
-          const uint_fast32_t num_stars =
-              (sourcedistribution != nullptr)
-                  ? static_cast< uint_fast32_t >(sourcedistribution->get_number_of_sources())
-                  : 0;
-          const uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(
-              num_thread,
-              std::max< uint_fast32_t >(24, 8 * num_stars));
 
             start_parallel_timing_block();
 #ifdef HAVE_OPENMP
@@ -3659,6 +3741,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
             if (iloop == nloop - 1) {
               if (statistics != nullptr) {
+                statistics->reduce_thread_counters();
                 statistics->record_and_reset_radiation_step();
               }
             }
@@ -3733,15 +3816,17 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                     if (iloop == nloop -1) {
                       temperature_calculator->calculate_temperature(
                         iloop, numphoton, *gridit, current_time - lastrad_time, true, true, false);
-                      
                         
                     } else {
 
                         temperature_calculator->calculate_temperature(
                             iloop, numphoton, *gridit, current_time - lastrad_time, true, false, _time_average_states);
                     }
+
                   } else {
-                      cmac_error("Time-dependent ionization is disabled, but the time-dependent diffuse field is enabled. This is not supported.");
+                      temperature_calculator->calculate_temperature(iloop, numphoton,
+                                          *gridit, 0.0, false, true, false);
+
                   }
 
                   task.stop();
@@ -3757,7 +3842,51 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 }
               }
               stop_parallel_timing_block();
+
+              // if converged exit early - go to last loop to do final iteration properly
+              if (iloop < nloop - 2) {
+                double total_Hplus_mass = 0.0;
+                const size_t num_orig = grid_creator->number_of_original_subgrids();
+
+                #pragma omp parallel for reduction(+ : total_Hplus_mass) schedule(static)
+                for (size_t sub_i = 0; sub_i < num_orig; ++sub_i) {
+                  HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(sub_i);
+                  for (auto cellit = subgrid.begin(); cellit != subgrid.end(); ++cellit) {
+                    const double cell_mass = cellit.get_ionization_variables().get_number_density() * cellit.get_volume();
+                    // ION_H_n stores neutral fraction h0, so ionized fraction is (1.0 - h0)
+                    const double x_H0 = cellit.get_ionization_variables().get_ionic_fraction(ION_H_n);
+                    total_Hplus_mass += cell_mass * std::max(0.0, 1.0 - x_H0);
+                  }
+                }
+
+                bool ion_converged = false;
+                if (iloop >= 4 && prev_ionized_mass > 0.0 && total_Hplus_mass > 0.0) {
+                  const double rel_ion_diff = std::abs(total_Hplus_mass - prev_ionized_mass) / total_Hplus_mass;
+                  ion_converged = (rel_ion_diff < 0.005); // < 0.5% change in total H+ mass
+                }
+                prev_ionized_mass = total_Hplus_mass;
+
+                bool diffuse_converged = true;
+                if (combinedsourcedistribution != nullptr) {
+                  const double cur_diffuse_lum = combinedsourcedistribution->get_total_diffuse_luminosity();
+                  if (iloop >= 4 && prev_diffuse_lum > 0.0 && cur_diffuse_lum > 0.0) {
+                    const double rel_diff = std::abs(cur_diffuse_lum - prev_diffuse_lum) / cur_diffuse_lum;
+                    diffuse_converged = (rel_diff < 0.01); // < 1.0% change in diffuse luminosity
+                  }
+                  prev_diffuse_lum = cur_diffuse_lum;
+                }
+                if (iloop >= 4 && ion_converged && diffuse_converged) {
+                    if (log) {
+                      log->write_status("RT converged at loop " + std::to_string(iloop) +
+                                        "; jumping to final pass (loop " + std::to_string(nloop - 1) + ").");
+                    }
+                    // Jump so the next iteration is `iloop == nloop - 1`, ensuring metals & final _snap_* run!
+                    iloop = nloop - 2;
+                  }
+              }
             }
+                
+          
 
             for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
               delete task_contexts[itask];
@@ -3780,9 +3909,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         time_logger.start("radiation transfer");
 
         const double t0 = omp_get_wtime();
-        std::cout<<"Starting radiation transfer at time = " << t0 << std::endl;
+        std::cout << "Starting radiation transfer at time = " << t0 << std::endl;
 
-      {
+        {
           AtomicValue< size_t > igrid(0);
           start_parallel_timing_block();
 #ifdef HAVE_OPENMP
@@ -3794,24 +3923,25 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               HydroDensitySubGrid &subgrid =
                   *grid_creator->get_subgrid(this_igrid);
 
-                for (auto cellit = subgrid.begin(); cellit != subgrid.end();
-                  ++cellit) {
-                  if (_throttle_ion_state || _time_dependent_ionization) {
-                    cellit.get_ionization_variables().copy_previous_fractions();
-                  } else {
-                    cellit.get_ionization_variables().set_prev_ionic_fraction(ION_H_n,-1.);
-                  }
-                    
+              for (auto cellit = subgrid.begin(); cellit != subgrid.end();
+                   ++cellit) {
+                if (_throttle_ion_state || _time_dependent_ionization) {
+                  cellit.get_ionization_variables().copy_previous_fractions();
+                } else {
+                  cellit.get_ionization_variables().set_prev_ionic_fraction(
+                      ION_H_n, -1.);
                 }
+              }
               subgrid.update_ionization_variables(hydro,
-                                                  maximum_neutral_fraction); 
+                                                  maximum_neutral_fraction);
             }
           }
           stop_parallel_timing_block();
         }
 
-       DistributedPhotonSource<HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > photon_source( 
-            numphoton, *sourcedistribution, *grid_creator);
+        DistributedPhotonSource< HydroDensitySubGrid,
+                                 DensitySubGridCreator< HydroDensitySubGrid > >
+            photon_source(numphoton, *sourcedistribution, *grid_creator);
         {
           AtomicValue< size_t > igrid(0);
           start_parallel_timing_block();
@@ -3831,8 +3961,11 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           stop_parallel_timing_block();
         }
 
-        const double total_system_luminosity = sourcedistribution->get_total_luminosity();
+        const double total_system_luminosity =
+            sourcedistribution->get_total_luminosity();
 
+        double prev_ionized_mass = -1.0;
+        double prev_diffuse_lum = -1.0;
 
         for (uint_fast32_t iloop = 0; iloop < nloop; ++iloop) {
 
@@ -3842,7 +3975,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
 
           worktimer.start();
 
-          // reset mean intensity counters
+          // Single-pass OpenMP reset of intensities and diffuse reemission probabilities
           {
             AtomicValue< size_t > igrid(0);
             start_parallel_timing_block();
@@ -3854,6 +3987,13 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               if (this_igrid < grid_creator->number_of_actual_subgrids()) {
                 auto gridit = grid_creator->get_subgrid(this_igrid);
                 (*gridit).reset_intensities();
+                if (reemission_handler != nullptr) {
+                  for (auto cellit = (*gridit).begin();
+                       cellit != (*gridit).end(); ++cellit) {
+                    reemission_handler->set_reemission_probabilities(
+                        cellit.get_ionization_variables());
+                  }
+                }
               }
             }
             stop_parallel_timing_block();
@@ -3870,30 +4010,13 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           // permanently locked dependency at the end of an iteration.
           AtomicValue< uint_fast64_t > pending_photon_tasks(0);
 
-          // reset the diffuse field variables
-          if (reemission_handler != nullptr) {
-            AtomicValue< size_t > igrid(0);
-            start_parallel_timing_block();
-#ifdef HAVE_OPENMP
-#pragma omp parallel default(shared)
-#endif
-            while (igrid.value() < grid_creator->number_of_actual_subgrids()) {
-              const size_t this_igrid = igrid.post_increment();
-              if (this_igrid < grid_creator->number_of_actual_subgrids()) {
-                auto gridit = grid_creator->get_subgrid(this_igrid);
-                for (auto cellit = (*gridit).begin(); cellit != (*gridit).end();
-                     ++cellit) {
-                  IonizationVariables &vars = cellit.get_ionization_variables();
-                  reemission_handler->set_reemission_probabilities(vars);
-                }
-              }
-            }
-            stop_parallel_timing_block();
-          }
+          const size_t num_sources = photon_source.get_number_of_sources();
+          std::vector< size_t > active_source_subgrids;
+          active_source_subgrids.reserve(num_sources);
+
           size_t number_of_photons_done = 0;
           while (number_of_photons_done < numphoton) {
-            for (size_t isrc = 0; isrc < photon_source.get_number_of_sources();
-                 ++isrc) {
+            for (size_t isrc = 0; isrc < num_sources; ++isrc) {
 
               const size_t number_of_photons_this_batch =
                   photon_source.get_photon_batch(isrc, PHOTONBUFFER_SIZE);
@@ -3905,10 +4028,25 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 pending_photon_tasks.pre_increment();
                 shared_queue->add_task(new_task);
                 number_of_photons_done += number_of_photons_this_batch;
+                active_source_subgrids.push_back(isrc);
               }
             }
           }
           cmac_assert(number_of_photons_done == numphoton);
+
+          // Scale MCRT threads by unique active source subgrids, capped at 84
+          // (keeps 128 threads free for hydro/cooling without MCRT queue contention)
+          const uint_fast32_t max_mcrt_threads =
+              std::min< uint_fast32_t >(num_thread, 32);
+          std::sort(active_source_subgrids.begin(),
+                    active_source_subgrids.end());
+          const uint_fast32_t unique_src_subgrids = static_cast< uint_fast32_t >(
+              std::unique(active_source_subgrids.begin(),
+                          active_source_subgrids.end()) -
+              active_source_subgrids.begin());
+          const uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(
+              max_mcrt_threads,
+              std::max< uint_fast32_t >(24, 4 * unique_src_subgrids));
 
           AtomicValue< bool > global_run_flag(true);
           AtomicValue< uint_fast64_t > num_photon_done(0);
@@ -3919,52 +4057,54 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           AtomicValue< bool > recovery_lock(false);
           AtomicValue< uint_fast32_t > dependency_recoveries(0);
           const uint_fast64_t stalled_poll_limit =
-              1000000 * static_cast< uint_fast64_t >(num_thread);
+              1000000 * static_cast< uint_fast64_t >(mcrt_threads);
 
-          PhotonPacketStatistics *active_statistics = (iloop == nloop - 1) ? statistics : nullptr;
+          PhotonPacketStatistics *active_statistics =
+              (iloop == nloop - 1) ? statistics : nullptr;
 
           // create task contexts
-         TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
+          TaskContext *task_contexts[TASKTYPE_NUMBER] = {nullptr};
           task_contexts[TASKTYPE_SOURCE_DISCRETE_PHOTON] =
-              new SourceDiscretePhotonTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+              new SourceDiscretePhotonTaskContext<
+                  HydroDensitySubGrid,
+                  DensitySubGridCreator< HydroDensitySubGrid > >(
                   photon_source, *buffers, random_generators, 1., *spectrum,
                   abundances, *cross_sections, *grid_creator, *tasks,
-                   *sourcedistribution, active_statistics, frequency_uniform_fraction); // mgb 22.09.2026 - add statistics
-
+                  *sourcedistribution, active_statistics,
+                  frequency_uniform_fraction);
 
           if (reemission_handler) {
             task_contexts[TASKTYPE_PHOTON_REEMIT] =
-                new PhotonReemitTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
+                new PhotonReemitTaskContext<
+                    HydroDensitySubGrid,
+                    DensitySubGridCreator< HydroDensitySubGrid > >(
                     *buffers, random_generators, *reemission_handler,
                     abundances, *cross_sections, *grid_creator, *tasks,
-                    num_photon_done, active_statistics); // mgb 22.09.2026 - add statistics
+                    num_photon_done, active_statistics);
           }
 
           task_contexts[TASKTYPE_PHOTON_TRAVERSAL] =
-              new PhotonTraversalTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> >(
-                  *buffers, *grid_creator, *tasks, num_photon_done, active_statistics, // mgb 22.09.2026 - add statistics
-                  reemission_handler != nullptr, _max_photon_distance);
+              new PhotonTraversalTaskContext<
+                  HydroDensitySubGrid,
+                  DensitySubGridCreator< HydroDensitySubGrid > >(
+                  *buffers, *grid_creator, *tasks, num_photon_done,
+                  active_statistics, reemission_handler != nullptr,
+                  _max_photon_distance);
 
-          PrematureLaunchTaskContext< HydroDensitySubGrid, DensitySubGridCreator<HydroDensitySubGrid> > premature_launch(
-              *buffers, *grid_creator, *tasks, queues, *shared_queue,
-              &pending_photon_tasks);
+          PrematureLaunchTaskContext<
+              HydroDensitySubGrid,
+              DensitySubGridCreator< HydroDensitySubGrid > >
+              premature_launch(*buffers, *grid_creator, *tasks, queues,
+                               *shared_queue, &pending_photon_tasks);
 
 
           Scheduler scheduler(*tasks, queues, *shared_queue);
 
-          const uint_fast32_t num_stars =
-              (sourcedistribution != nullptr)
-                  ? static_cast< uint_fast32_t >(sourcedistribution->get_number_of_sources())
-                  : 0;
-          const uint_fast32_t mcrt_threads = std::min< uint_fast32_t >(
-              num_thread,
-              std::max< uint_fast32_t >(24, 8 * num_stars));
-
-            start_parallel_timing_block();
+          start_parallel_timing_block();
 #ifdef HAVE_OPENMP
 #pragma omp parallel default(shared) num_threads(mcrt_threads)
 #endif
-            {
+          {
             // thread initialisation
             const int_fast8_t thread_id = get_thread_index();
             ThreadContext *thread_contexts[TASKTYPE_NUMBER] = {nullptr};
@@ -4271,7 +4411,51 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                 }
               }
               stop_parallel_timing_block();
+
+              // if converged exit early - go to last loop to do final iteration properly
+              if (iloop < nloop - 2) {
+                double total_Hplus_mass = 0.0;
+                const size_t num_orig = grid_creator->number_of_original_subgrids();
+
+                #pragma omp parallel for reduction(+ : total_Hplus_mass) schedule(static)
+                for (size_t sub_i = 0; sub_i < num_orig; ++sub_i) {
+                  HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(sub_i);
+                  for (auto cellit = subgrid.begin(); cellit != subgrid.end(); ++cellit) {
+                    const double cell_mass = cellit.get_ionization_variables().get_number_density() * cellit.get_volume();
+                    // ION_H_n stores neutral fraction h0, so ionized fraction is (1.0 - h0)
+                    const double x_H0 = cellit.get_ionization_variables().get_ionic_fraction(ION_H_n);
+                    total_Hplus_mass += cell_mass * std::max(0.0, 1.0 - x_H0);
+                  }
+                }
+
+                bool ion_converged = false;
+                if (iloop >= 4 && prev_ionized_mass > 0.0 && total_Hplus_mass > 0.0) {
+                  const double rel_ion_diff = std::abs(total_Hplus_mass - prev_ionized_mass) / total_Hplus_mass;
+                  ion_converged = (rel_ion_diff < 0.005); // < 0.5% change in total H+ mass
+                }
+                prev_ionized_mass = total_Hplus_mass;
+
+                bool diffuse_converged = true;
+                if (combinedsourcedistribution != nullptr) {
+                  const double cur_diffuse_lum = combinedsourcedistribution->get_total_diffuse_luminosity();
+                  if (iloop >= 4 && prev_diffuse_lum > 0.0 && cur_diffuse_lum > 0.0) {
+                    const double rel_diff = std::abs(cur_diffuse_lum - prev_diffuse_lum) / cur_diffuse_lum;
+                    diffuse_converged = (rel_diff < 0.01); // < 1.0% change in diffuse luminosity
+                  }
+                  prev_diffuse_lum = cur_diffuse_lum;
+                }
+                if (iloop >= 4 && ion_converged && diffuse_converged) {
+                    if (log) {
+                      log->write_status("RT converged at loop " + std::to_string(iloop) +
+                                        "; jumping to final pass (loop " + std::to_string(nloop - 1) + ").");
+                    }
+                    // Jump so the next iteration is `iloop == nloop - 1`, ensuring metals & final _snap_* run!
+                    iloop = nloop - 2;
+                  }
+              }
             }
+              
+            
 
             for (int_fast32_t itask = 0; itask < TASKTYPE_NUMBER; ++itask) {
               delete task_contexts[itask];
@@ -4479,9 +4663,22 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
               ? num_orig_subgrids * (*grid_creator->get_subgrid(0)).get_number_of_cells()
               : 0;
 
+      const CoordinateVector<bool> box_periodicity =
+          params->get_value<CoordinateVector<bool>>(
+              "SimulationBox:periodicity",
+              CoordinateVector<bool>(false, false, false));
+
       BarnesHutTree tree(simulation_box.get_box().get_sides(),
                          simulation_box.get_box().get_anchor(),
-                         self_grav_theta, total_cells);
+                         self_grav_theta, total_cells,
+                         std::array<bool, 3>{box_periodicity.x(),
+                                             box_periodicity.y(),
+                                   box_periodicity.z()},
+                         galactic_shearing_box.gravity_shear_shift(
+                           simulation_box.get_box(),
+                           current_time - actual_timestep));
+
+
       tree.build_parallel(grid_creator);
 
       AtomicValue< size_t > igrid(0);
@@ -4507,6 +4704,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
         }
       }
     }
+
 
 
 
@@ -5083,13 +5281,12 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
     if (write_output && hydro_lastsnap * hydro_snaptime <= current_time-actual_timestep &&
         has_next_step) {
       if (hydro_firstsnap <= hydro_lastsnap) {
+        const double t_new_output = omp_get_wtime();
         if (_restart_flag == true) { // mgb edit 10.11.2025
-          
           time_logger.start("snapshot");
           uint_fast32_t hydro_lastsnap_restart = hydro_lastsnap + _restart_iteration;
-          std::cout<<"Writing file: "<< hydro_lastsnap_restart << std::endl;
+          std::cout<<"Time since last output = " << (t_new_output - t_prev_output)/unit_minute << " minutes" << std::endl;
           writer->write(*grid_creator, hydro_lastsnap_restart, *params, current_time_restarted);
-          std::cout<<"Writing photon source meta data: " << hydro_lastsnap_restart << std::endl;
           if (sourcedistribution != nullptr) {
             sourcedistribution->write_snapshot_metadata(
                 writer->get_snapshot_filename(hydro_lastsnap_restart), current_time_restarted);
@@ -5105,6 +5302,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           time_logger.end("snapshot");
         } else {
           time_logger.start("snapshot");
+          std::cout<<"Time since last output = " << (t_new_output - t_prev_output)/unit_minute << " minutes" << std::endl;
           writer->write(*grid_creator, hydro_lastsnap, *params, current_time);
           if (sourcedistribution != nullptr) {
             sourcedistribution->write_snapshot_metadata(
@@ -5120,6 +5318,7 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           }
           time_logger.end("snapshot");
         }
+        t_prev_output = t_new_output;
       }
       ++hydro_lastsnap;
     }
@@ -5173,7 +5372,6 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
           stellar_updated |= sourcedistribution->update(grid_creator, actual_timestep);
           stellar_updated |= sourcedistribution->update(grid_creator, recombination_rates, cross_sections, actual_timestep);
 
-          std::cout<< "Stellar Sources Updated: " << stellar_updated << std::endl;
         }
 
 
