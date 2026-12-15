@@ -2598,7 +2598,9 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                          self_grav_theta, total_cells,
                          std::array<bool, 3>{box_periodicity.x(),
                                              box_periodicity.y(),
-                                             box_periodicity.z()});
+                                   box_periodicity.z()},
+                         galactic_shearing_box.gravity_shear_shift(
+                           simulation_box.get_box(), 0.0));
 
 
       tree.build_parallel(grid_creator);
@@ -4637,7 +4639,10 @@ int TaskBasedRadiationHydrodynamicsSimulation::do_simulation(
                          self_grav_theta, total_cells,
                          std::array<bool, 3>{box_periodicity.x(),
                                              box_periodicity.y(),
-                                             box_periodicity.z()});
+                                   box_periodicity.z()},
+                         galactic_shearing_box.gravity_shear_shift(
+                           simulation_box.get_box(),
+                           current_time - actual_timestep));
 
 
       tree.build_parallel(grid_creator);
