@@ -193,7 +193,8 @@ private:
   // defining constants: mgb edit 12.11.2025 
   const double unit_Myr = 3.15576e13;
   const double unit_yr = 3.154e+7;
-  const double unit_kpc = 3.086e+19;
+  const double unit_kpc = 3.0856e+19;
+  const double unit_pc = 3.0856e+16;
   const double unit_Msol = 1.988e30;
 
   const double _lum_adjust;
@@ -235,6 +236,7 @@ private:
   bool _holmes_added = false;
 
   double _last_sf = 0.;
+  double _last_sf_actual = 0.;
 
   /*! @brief Whether moving sources changed the source-copy hierarchy. */
   bool _sources_changed = false;
@@ -620,9 +622,10 @@ public:
 
     if (_restart_flag == true) {
       _total_time += _restart_time;
-      _last_sf = _total_time;
-      std::cout<< "total time: " << _total_time << " | restart time: " << _restart_time 
-       << std::endl;
+      _last_sf = std::floor(_total_time / _update_interval) * _update_interval;
+      _last_sf_actual = _total_time;
+      std::cout << "total time: " << _total_time << " | restart time: " << _restart_time 
+                << std::endl;
     }
 
 
@@ -1390,9 +1393,6 @@ public:
 
     double area_kpc = _sides_x*_sides_y/(unit_kpc*unit_kpc);
 
-    std::cout<<"Area = " << area_kpc << std::endl;
-
-
     double time_from_restart = _total_time - _restart_time;
     int should_have_done = int(4*area_kpc*time_from_restart/unit_Myr); //3.15576e13); // taken out *0 mgb 09.10.2025 
 
@@ -1496,7 +1496,8 @@ public:
     //  Add Stellar Sources
     if (_total_time - _last_sf >= _update_interval) {
 
-      const double star_formation_interval = _total_time - _last_sf;
+      const double star_formation_interval = _total_time - _last_sf_actual;
+      _last_sf_actual = _total_time;
 
       // form cumulative mass structure
 
@@ -1508,40 +1509,44 @@ public:
       i = 0;
       double running_mass = 0.0;
       double running_weight = 0.0;
+
       while (igrid.value() < grid_creator->number_of_original_subgrids()) {
         const size_t this_igrid = igrid.post_increment();
         if (this_igrid < grid_creator->number_of_original_subgrids()) {
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
-               ++it) {
+          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
 
             double cell_mass = it.get_hydro_variables().get_conserved_mass();
-            double cell_z = std::abs(it.get_cell_midpoint()[2]); //mgb edit 11.11.2025
+            double cell_z = std::abs(it.get_cell_midpoint()[2]);
 
-            if (cell_z > _scale_height_peak) { 
+            // only consider cells within 200 pc of the midplane for star formation
+            if (cell_z > 200. * unit_pc) {
               cell_mass = 0.0;
             }
 
-            if (_scale_with_neutral == true){
-              running_mass += it.get_ionization_variables().get_ionic_fraction(ION_H_n) * cell_mass; // if scale with neutral gas instead of ionised gas
-            } else {
-              running_mass += cell_mass;
+            if (cell_mass > 0. && _scale_with_neutral) {
+              double x_H0 = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
+              if (x_H0 <= 0.5 || it.get_ionization_variables().get_temperature() >= 1.1e4) {
+                cell_mass = 0.0;
+              } else {
+                cell_mass *= x_H0;
+              }
             }
 
+            running_mass += cell_mass;
             double cell_weight = 0.;
-            if (cell_mass > 0.){
-              cell_weight = it.get_volume() * std::pow(std::max(0., it.get_hydro_variables().get_primitives_density()), _clustering_factor);
+            if (cell_mass > 0.) {
+              double rho_eff = cell_mass / it.get_volume();
+              cell_weight = it.get_volume() * std::pow(std::max(0., rho_eff), _clustering_factor);
             }
-            double neutral_fraction = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
-            running_weight += cell_weight * neutral_fraction;
+
+            running_weight += cell_weight;
             cumulative_weight[i] = running_weight;
-
             i += 1;
-
-
           }
         }
       }
+
       if (_number_of_updates == 1) {
           if (_restart_flag == true) { // mgb edit 27.01.2026
             init_running_mass = _M_init;
@@ -1556,7 +1561,8 @@ public:
           _log->write_warning(
               "No positive mass or density weight available for star formation.");
         }
-        _last_sf = _total_time;
+        double n_intervals = std::floor(_total_time / _update_interval);
+        _last_sf = n_intervals * _update_interval;
         ++_number_of_updates;
         return updated;
       }
@@ -1754,7 +1760,8 @@ public:
 
       }
 
-        _last_sf = _total_time;
+      const double n_intervals = std::floor(_total_time / _update_interval);
+      _last_sf = n_intervals * _update_interval;
         // Rebuilding the radiation-copy hierarchy is only necessary when a
         // source was actually created. The bookkeeping update itself does not
         // change the source distribution.
