@@ -79,6 +79,7 @@ private:
   const bool _restart_flag;
   const double _restart_time;
   const double _update_interval;
+  const bool _store_snapshot_data;
 
 
   RandomGenerator _random_generator;
@@ -100,9 +101,9 @@ public:
       const RecombinationRates &recombination_rates,
       const CrossSections &cross_sections,
       const bool restart_flag, const double restart_time,
-      const double update_interval,
+      const double update_interval, const bool store_snapshot_data,
       Log *log = nullptr)
-      : _recombination_rates(recombination_rates), _cross_sections(cross_sections), _HLyc_spectrum(cross_sections), _restart_flag(restart_flag), _restart_time(restart_time), _update_interval(update_interval), _log(log){
+      : _recombination_rates(recombination_rates), _cross_sections(cross_sections), _HLyc_spectrum(cross_sections), _restart_flag(restart_flag), _restart_time(restart_time), _update_interval(update_interval), _store_snapshot_data(store_snapshot_data), _log(log){
 
     
     if (_restart_flag == true) {
@@ -128,6 +129,7 @@ public:
         params.get_value< bool >("TaskBasedRadiationHydrodynamicsSimulation:restart flag", false),
         params.get_physical_value< QUANTITY_TIME >("PhotonSourceDistribution:restart time", "0. Myr"),
         params.get_physical_value< QUANTITY_TIME >("TaskBasedRadiationHydrodynamicsSimulation:radiation time", "0.1 Myr"),
+        params.get_value< bool >("PhotonSourceDistribution:seperate recombination output", false),
         log) {}
 
 
@@ -278,145 +280,149 @@ public:
    * @param simulation_time Current simulation time (in s).
    * @return True if the distribution changed, false otherwise.
    */
-    virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
+
+  virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
                       double delta_time) override {
 
-      bool updated = false;
+    _total_diffuse_luminosity = 0.0;
+    _total_diffuse_photons = 0.0;
 
-      _total_diffuse_luminosity = 0.0;
-      _total_diffuse_photons = 0.0;
+    _diffuse_source_luminosities.clear();
+    _diffuse_source_positions.clear();
+    _diffuse_source_subgrid_indices.clear();
+    _diffuse_photons.clear();
+    _diffuse_source_frequencies.clear();  
 
-      _diffuse_source_luminosities.clear();
-      _diffuse_source_positions.clear();
-      _diffuse_source_subgrid_indices.clear();
-      _diffuse_photons.clear();
-      _diffuse_source_frequencies.clear();  
+    _snap_diffuse_source_luminosities.clear();
+    _snap_diffuse_source_positions.clear();
+    _snap_diffuse_photons.clear();
+    _snap_diffuse_source_frequencies.clear();
 
-      _snap_diffuse_source_luminosities.clear();
-      _snap_diffuse_source_positions.clear();
-      _snap_diffuse_photons.clear();
-      _snap_diffuse_source_frequencies.clear();
+    const size_t num_subgrids = grid_creator->number_of_original_subgrids();
+    constexpr double MIN_LUMINOSITY = 1e35; // Minimum emission rate [s^-1], independent of delta_time
+    constexpr double T_TR_H = 157807.0;     // Ionization threshold for H I in K
 
-      const size_t num_subgrids = grid_creator->number_of_original_subgrids();
-      const double EPSILON_PHOTONS = 1e-5;
-
-      const int max_threads =
+    const int max_threads =
 #ifdef HAVE_OPENMP
-          omp_get_max_threads();
+        omp_get_max_threads();
 #else
-          1;
+        1;
 #endif
-      std::vector< std::vector< double > > all_lums(max_threads);
-      std::vector< std::vector< CoordinateVector<> > > all_positions(max_threads);
-      std::vector< std::vector< size_t > > all_subgrid_indices(max_threads);
-      std::vector< std::vector< double > > all_photons(max_threads);
-      std::vector< std::vector< double > > all_frequencies(max_threads);
-      std::vector< size_t > offsets(max_threads + 1, 0);
-      double total_lum_sum = 0.0;
-      double total_phot_sum = 0.0;
+    std::vector< std::vector< double > > all_lums(max_threads);
+    std::vector< std::vector< CoordinateVector<> > > all_positions(max_threads);
+    std::vector< std::vector< size_t > > all_subgrid_indices(max_threads);
+    std::vector< std::vector< double > > all_photons(max_threads);
+    std::vector< std::vector< double > > all_frequencies(max_threads);
+    std::vector< size_t > offsets(max_threads + 1, 0);
+    double total_lum_sum = 0.0;
+    double total_phot_sum = 0.0;
 
-      #pragma omp parallel reduction(+ : total_lum_sum, total_phot_sum)
-      {
-        const int tid =
+    #pragma omp parallel reduction(+ : total_lum_sum, total_phot_sum)
+    {
+      const int tid =
 #ifdef HAVE_OPENMP
-            omp_get_thread_num();
+          omp_get_thread_num();
 #else
-            0;
+          0;
 #endif
-        std::vector< double > &local_lums = all_lums[tid];
-        std::vector< CoordinateVector<> > &local_positions = all_positions[tid];
-        std::vector< size_t > &local_subgrid_indices = all_subgrid_indices[tid];
-        std::vector< double > &local_photons = all_photons[tid];
-        std::vector< double > &local_frequencies = all_frequencies[tid];
+      std::vector< double > &local_lums = all_lums[tid];
+      std::vector< CoordinateVector<> > &local_positions = all_positions[tid];
+      std::vector< size_t > &local_subgrid_indices = all_subgrid_indices[tid];
+      std::vector< double > &local_photons = all_photons[tid];
+      std::vector< double > &local_frequencies = all_frequencies[tid];
 
-        unsigned int thread_seed = 42 + tid;
-        RandomGenerator local_rng;
-        local_rng.set_seed(thread_seed);
+      local_lums.reserve(4096);
+      local_positions.reserve(4096);
+      local_subgrid_indices.reserve(4096);
+      local_photons.reserve(4096);
+      local_frequencies.reserve(4096);
 
-        #pragma omp for schedule(dynamic, 4)
-        for (size_t this_igrid = 0; this_igrid < num_subgrids; ++this_igrid) {
-          HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-          
-          for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
+      unsigned int thread_seed = 42 + tid;
+      RandomGenerator local_rng;
+      local_rng.set_seed(thread_seed);
 
-            const double ionic_fraction_squared = it.get_ionization_variables().get_squared_ionized_fraction(ION_H_n); // (x_H+)^2
-            if (ionic_fraction_squared <= 1.e-5) continue;
+      #pragma omp for schedule(dynamic, 4)
+      for (size_t this_igrid = 0; this_igrid < num_subgrids; ++this_igrid) {
+        HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
+        
+        for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
+          const auto &ion_vars = it.get_ionization_variables();
+          const double ionic_fraction_squared = ion_vars.get_squared_ionized_fraction(ION_H_n);
+          if (ionic_fraction_squared <= 1.e-5) continue;
 
-            const double temperature = it.get_ionization_variables().get_temperature();
-            const double number_density = it.get_ionization_variables().get_number_density(); 
-            const double number_density_squared = number_density * number_density;
+          const double temperature = ion_vars.get_temperature();
+          const double number_density = ion_vars.get_number_density(); 
+          const double number_density_squared = number_density * number_density;
 
-            /// Hydrogen: Hui & Gnedin (1997) Case A and Case B
-            const double T_TR_H = 157807.0; // ionization threshold for H I in K
-            const double lambda_H = 2.0 * T_TR_H / temperature;
-            const double alphaA_H =
-                1.269e-13 * std::pow(lambda_H, 1.503) *
-                std::pow(1.0 + std::pow(lambda_H / 0.522, 0.470), -1.923);
-            const double alphaB_H =
-                2.753e-14 * std::pow(lambda_H, 1.5) *
-                std::pow(1.0 + std::pow(lambda_H / 2.740, 0.407), -2.242);
+          // Hydrogen: Hui & Gnedin (1997) Case A and Case B
+          const double lambda_H = 2.0 * T_TR_H / temperature;
+          const double alphaA_H =
+              1.269e-13 * std::pow(lambda_H, 1.503) *
+              std::pow(1.0 + std::pow(lambda_H / 0.522, 0.470), -1.923);
+          const double alphaB_H =
+              2.753e-14 * (lambda_H * std::sqrt(lambda_H)) *
+              std::pow(1.0 + std::pow(lambda_H / 2.740, 0.407), -2.242);
 
-            const double alpha_1_H = std::max(0.0, alphaA_H - alphaB_H) * 1.e-6;
+          const double alpha_1_H = std::max(0.0, alphaA_H - alphaB_H) * 1.e-6;
+          const double cell_volume = it.get_volume();
 
-            const double cell_volume = it.get_volume();
+          const double diffuse_photon_rate =
+              ionic_fraction_squared * number_density_squared * alpha_1_H * cell_volume;
+          if (diffuse_photon_rate < MIN_LUMINOSITY) continue;
 
-            const double diffuse_photon_rate = ionic_fraction_squared * number_density_squared * alpha_1_H * cell_volume; 
-            const double number_of_diffuse_photons = diffuse_photon_rate * delta_time;
+          const double number_of_diffuse_photons = diffuse_photon_rate * delta_time;
+          const double photon_frequency = _HLyc_spectrum.get_random_frequency(local_rng, temperature);
+          const CoordinateVector<> cell_position = it.get_cell_midpoint();
 
-            if (number_of_diffuse_photons < EPSILON_PHOTONS) continue;
-
-            const double photon_frequency = _HLyc_spectrum.get_random_frequency(local_rng, temperature);
-            const CoordinateVector<> cell_position = it.get_cell_midpoint();
-
-            local_lums.push_back(diffuse_photon_rate);
-            local_positions.push_back(cell_position);
-            local_subgrid_indices.push_back(this_igrid);
-            local_photons.push_back(number_of_diffuse_photons);
-            local_frequencies.push_back(photon_frequency);
-            total_lum_sum += diffuse_photon_rate;
-            total_phot_sum += number_of_diffuse_photons;
-          }
-        }
-
-        #pragma omp single
-        {
-          for (int t = 0; t < max_threads; ++t) {
-            offsets[t + 1] = offsets[t] + all_lums[t].size();
-          }
-          const size_t total_count = offsets[max_threads];
-          _diffuse_source_luminosities.resize(total_count);
-          _diffuse_source_positions.resize(total_count);
-          _diffuse_source_subgrid_indices.resize(total_count);
-          _diffuse_photons.resize(total_count);
-          _diffuse_source_frequencies.resize(total_count);
-        }
-
-        const size_t start = offsets[tid];
-        const size_t count = local_lums.size();
-        for (size_t k = 0; k < count; ++k) {
-          const size_t dst = start + k;
-          _diffuse_source_luminosities[dst] = local_lums[k];
-          _diffuse_source_positions[dst] = local_positions[k];
-          _diffuse_source_subgrid_indices[dst] = local_subgrid_indices[k];
-          _diffuse_photons[dst] = local_photons[k];
-          _diffuse_source_frequencies[dst] = local_frequencies[k];
+          local_lums.push_back(diffuse_photon_rate);
+          local_positions.push_back(cell_position);
+          local_subgrid_indices.push_back(this_igrid);
+          local_photons.push_back(number_of_diffuse_photons);
+          local_frequencies.push_back(photon_frequency);
+          total_lum_sum += diffuse_photon_rate;
+          total_phot_sum += number_of_diffuse_photons;
         }
       }
 
-      _total_diffuse_luminosity = total_lum_sum;
-      _total_diffuse_photons = total_phot_sum;
+      #pragma omp single
+      {
+        for (int t = 0; t < max_threads; ++t) {
+          offsets[t + 1] = offsets[t] + all_lums[t].size();
+        }
+        const size_t total_count = offsets[max_threads];
+        _diffuse_source_luminosities.resize(total_count);
+        _diffuse_source_positions.resize(total_count);
+        _diffuse_source_subgrid_indices.resize(total_count);
+        _diffuse_photons.resize(total_count);
+        _diffuse_source_frequencies.resize(total_count);
+      }
 
+      const size_t start = offsets[tid];
+      const size_t count = local_lums.size();
+      for (size_t k = 0; k < count; ++k) {
+        const size_t dst = start + k;
+        _diffuse_source_luminosities[dst] = local_lums[k];
+        _diffuse_source_positions[dst] = local_positions[k];
+        _diffuse_source_subgrid_indices[dst] = local_subgrid_indices[k];
+        _diffuse_photons[dst] = local_photons[k];
+        _diffuse_source_frequencies[dst] = local_frequencies[k];
+      }
+    }
+
+    _total_diffuse_luminosity = total_lum_sum;
+    _total_diffuse_photons = total_phot_sum;
+
+    if (_store_snapshot_data) {
       _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
       _snap_diffuse_source_positions = _diffuse_source_positions;
       _snap_diffuse_photons = _diffuse_photons;
       _snap_diffuse_source_frequencies = _diffuse_source_frequencies;
+    }
 
-      _last_sf = _total_time;
-      updated = true;
-
-      updated = updated && get_total_diffuse_luminosity() > 0.0;
-      return updated;
+    _last_sf = _total_time;
+    return get_total_diffuse_luminosity() > 0.0;
   }
+
 
 
 
@@ -431,6 +437,7 @@ public:
     restart_writer.write< bool >(_restart_flag);
     restart_writer.write< double >(_restart_time);
     restart_writer.write< double >(_update_interval);
+    restart_writer.write< bool >(_store_snapshot_data);
   }
 
   /**
@@ -445,9 +452,10 @@ public:
       : _recombination_rates(recombination_rates),
         _cross_sections(cross_sections),
         _HLyc_spectrum(cross_sections),
-        _restart_flag(restart_reader.read< bool >()),      // FIXED: const initialized here!
-        _restart_time(restart_reader.read< double >()),    // FIXED: const initialized here!
-        _update_interval(restart_reader.read< double >()),  // FIXED: const initialized here!
+        _restart_flag(restart_reader.read< bool >()),     
+        _restart_time(restart_reader.read< double >()),    
+        _update_interval(restart_reader.read< double >()),  
+        _store_snapshot_data(restart_reader.read< bool >()), 
         _log(log) {
     
     _total_time = restart_reader.read< double >();

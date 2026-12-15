@@ -90,6 +90,7 @@ private:
   const bool _restart_flag;
   const double _restart_time;
   const double _update_interval;
+  const bool _store_snapshot_data;
 
 
   RandomGenerator _random_generator;
@@ -107,9 +108,9 @@ public:
       const CrossSections &cross_sections,
       const Abundances &abundances,
       const bool restart_flag, const double restart_time,
-      const double update_interval,
+      const double update_interval, const bool store_snapshot_data,
       Log *log = nullptr)
-      : _recombination_rates(recombination_rates), _cross_sections(cross_sections), _abundances(abundances), _HeLyc_spectrum(cross_sections), _He2pc_spectrum(), _HLyc_spectrum(cross_sections), _restart_flag(restart_flag), _restart_time(restart_time), _update_interval(update_interval), _log(log){
+      : _recombination_rates(recombination_rates), _cross_sections(cross_sections), _abundances(abundances), _HeLyc_spectrum(cross_sections), _He2pc_spectrum(), _HLyc_spectrum(cross_sections), _restart_flag(restart_flag), _restart_time(restart_time), _update_interval(update_interval), _store_snapshot_data(store_snapshot_data), _log(log){
 
     
     if (_restart_flag == true) {
@@ -135,6 +136,7 @@ public:
         params.get_value< bool >("TaskBasedRadiationHydrodynamicsSimulation:restart flag", false),
         params.get_physical_value< QUANTITY_TIME >("PhotonSourceDistribution:restart time", "0. Myr"),
         params.get_physical_value< QUANTITY_TIME >("TaskBasedRadiationHydrodynamicsSimulation:radiation time", "0.1 Myr"),
+        params.get_value< bool >("PhotonSourceDistribution:seperate recombination output", false),
         log) {}
 
 
@@ -285,6 +287,7 @@ public:
    * @param simulation_time Current simulation time (in s).
    * @return True if the distribution changed, false otherwise.
    */
+
   virtual bool update(DensitySubGridCreator< HydroDensitySubGrid > *grid_creator, 
                       double delta_time) override {
 
@@ -307,7 +310,7 @@ public:
       _snap_diffuse_source_channel.clear();
 
       const size_t num_subgrids = grid_creator->number_of_original_subgrids();
-      const double EPSILON_PHOTONS = 1e-5;
+      constexpr double MIN_LUMINOSITY = 1e35; // Minimum emission rate [s^-1], independent of delta_time
 
       const int max_threads =
 #ifdef HAVE_OPENMP
@@ -338,6 +341,12 @@ public:
         std::vector< double > &local_photons = all_photons[tid];
         std::vector< double > &local_channel = all_channel[tid];
 
+        local_lums.reserve(4096);
+        local_positions.reserve(4096);
+        local_subgrid_indices.reserve(4096);
+        local_photons.reserve(4096);
+        local_channel.reserve(4096);
+
         unsigned int thread_seed = 42 + tid;
         RandomGenerator local_rng;
         local_rng.set_seed(thread_seed);
@@ -347,84 +356,71 @@ public:
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
           
           for (auto it = subgrid.begin(); it != subgrid.end(); ++it) {
-
-            const double he_ion_ne = it.get_ionization_variables().get_squared_ionized_fraction(ION_He_n);
-            
+            const auto &ion_vars = it.get_ionization_variables();
+            const double he_ion_ne = ion_vars.get_squared_ionized_fraction(ION_He_n);
             if (he_ion_ne <= 1.e-5) continue; 
 
-            const double temperature = it.get_ionization_variables().get_temperature();
-            const double number_density = it.get_ionization_variables().get_number_density();
+            const double temperature = ion_vars.get_temperature();
+            const double number_density = ion_vars.get_number_density();
             const double number_density_squared = number_density * number_density;
             #ifdef VARIABLE_ABUNDANCES
-                const double AHe =
-                    it.get_ionization_variables().get_abundances().get_abundance(ELEMENT_He);
+                const double AHe = ion_vars.get_abundances().get_abundance(ELEMENT_He);
             #else
                 const double AHe = _abundances.get_abundance(ELEMENT_He);
             #endif
             
-            // Wood, Mathis & Ercolano (2004), sections 3.3 and 7
-            // Equation 25
+            // Wood, Mathis & Ercolano (2004), sections 3.3 and 7, Eq. 25
             const double T4 = temperature * 1.e-4;
-
             const double alpha_1_He = 1.54e-13 * std::pow(T4, -0.486);
             const double alpha_e_2tS = 2.1e-13 * std::pow(T4, -0.778);
             const double alpha_e_2sS = 2.06e-14 * std::pow(T4, -0.676);
             const double alpha_e_2sP = 4.17e-14 * std::pow(T4, -0.861);
-            // We make sure the sum of all probabilities is 1...
             const double alphaHe = (alpha_1_He + alpha_e_2tS + alpha_e_2sS + alpha_e_2sP) * 1.e-6;
 
             const double cell_volume = it.get_volume();
+            const double diffuse_photon_rate = AHe * he_ion_ne * number_density_squared * alphaHe * cell_volume;
+            if (diffuse_photon_rate < MIN_LUMINOSITY) continue;
 
-            const double diffuse_photon_rate = AHe * he_ion_ne * number_density_squared * alphaHe * cell_volume; // dN/dt
             const double number_of_diffuse_photons = diffuse_photon_rate * delta_time;
 
-            if (number_of_diffuse_photons < EPSILON_PHOTONS) continue;
-
-            // emission probabilities (contain sums)
-            const double He_LyC_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_LYC);
-            const double He_2PC_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_TPC);
-            const double He_Lyalpha_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_LYA);
-            const double He_NPEEV_probability = it.get_ionization_variables().get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_NPEEV);
+            // Emission probabilities (contain sums)
+            const double He_LyC_probability = ion_vars.get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_LYC);
+            const double He_2PC_probability = ion_vars.get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_TPC);
+            const double He_Lyalpha_probability = ion_vars.get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_LYA);
+            const double He_NPEEV_probability = ion_vars.get_reemission_probability(REEMISSIONPROBABILITY_HELIUM_NPEEV);
 
             double x = local_rng.get_uniform_random_double();
             uint32_t reemission_channel = 0;
 
             if (x <= He_LyC_probability) {
-              // He I Lyman continuum
               reemission_channel = 0;
             } else if (x <= He_NPEEV_probability) {
-              // He 2^3S to 1^1S line emission at 19.8 eV
               reemission_channel = 1;
             } else if (x <= He_2PC_probability) {
-              // He two-photon continuum
-              // 28% of photons have energies capable of ionizing hydrogen, so 56% probability in 2 photons.
-              double x_emit = local_rng.get_uniform_random_double();
-              if (x_emit < 0.56) {
+              if (local_rng.get_uniform_random_double() < 0.56) {
                 reemission_channel = 2;
               } else {
                 continue;
               }
             } else if (x <= He_Lyalpha_probability) {
-              // He I Lyman alpha can be absorbed on the spot or converted to He 2-photon continuum emission
-              const double xh = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
-              const double he0 = it.get_ionization_variables().get_ionic_fraction(ION_He_n);
+              const double xh = ion_vars.get_ionic_fraction(ION_H_n);
+              const double he0 = ion_vars.get_ionic_fraction(ION_He_n);
               const double pHots = (xh > 0.0) ? xh / (xh + 77.0 * he0 / std::sqrt(temperature)) : 0.0;
               
-              double x_hi = local_rng.get_uniform_random_double();
-              if (x_hi < pHots) {
-                // photon absorbed on the spot by hydrogen (already accounted for in H diffuse source)
+              if (local_rng.get_uniform_random_double() < pHots) {
                 continue;
+              } else if (local_rng.get_uniform_random_double() < 0.56) {
+                reemission_channel = 3;
               } else {
-                // photon is converted to He 2-photon continuum emission
-                double x_emit = local_rng.get_uniform_random_double();
-                if (x_emit < 0.56) {
-                  reemission_channel = 3;
-                } else {
-                  continue;
-                }
+                continue;
               }
             } else {
-              std::cout << "No emission for this cell, x = " << x << ", thres_LyC = " << He_LyC_probability << ", thres_NPEEV = " << He_NPEEV_probability << ", thres_2PC = " << He_2PC_probability << ", thres_Lyalpha = " << He_Lyalpha_probability << std::endl;
+              #pragma omp critical
+              std::cout << "No emission for this cell, x = " << x
+                        << ", thres_LyC = " << He_LyC_probability
+                        << ", thres_NPEEV = " << He_NPEEV_probability
+                        << ", thres_2PC = " << He_2PC_probability
+                        << ", thres_Lyalpha = " << He_Lyalpha_probability << std::endl;
               continue;
             }
 
@@ -468,22 +464,21 @@ public:
       _total_diffuse_luminosity = total_lum_sum;
       _total_diffuse_photons = total_phot_sum;
 
-      _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
-      _snap_diffuse_source_positions = _diffuse_source_positions;
-      _snap_diffuse_photons = _diffuse_photons;
-      _snap_diffuse_source_channel = _diffuse_source_channel;
+      if (_store_snapshot_data) {
+        _snap_diffuse_source_luminosities = _diffuse_source_luminosities;
+        _snap_diffuse_source_positions = _diffuse_source_positions;
+        _snap_diffuse_photons = _diffuse_photons;
+        _snap_diffuse_source_channel = _diffuse_source_channel;
+      }
 
       _last_sf = _total_time;
-      updated = true;
-
-      updated = updated && get_total_diffuse_luminosity() > 0.0;
+      updated = (get_total_diffuse_luminosity() > 0.0);
       return updated;
 
     #else
       return false;
     #endif
   }
-
 
 
 
@@ -499,6 +494,7 @@ public:
     restart_writer.write< bool >(_restart_flag);
     restart_writer.write< double >(_restart_time);
     restart_writer.write< double >(_update_interval);
+    restart_writer.write< bool >(_store_snapshot_data);
   }
 
   /**
@@ -517,9 +513,10 @@ public:
         _HeLyc_spectrum(cross_sections),
         _He2pc_spectrum(),
         _HLyc_spectrum(cross_sections),
-        _restart_flag(restart_reader.read< bool >()),      // FIXED: const initialized here!
-        _restart_time(restart_reader.read< double >()),    // FIXED: const initialized here!
-        _update_interval(restart_reader.read< double >()),  // FIXED: const initialized here!
+        _restart_flag(restart_reader.read< bool >()),     
+        _restart_time(restart_reader.read< double >()),   
+        _update_interval(restart_reader.read< double >()), 
+        _store_snapshot_data(restart_reader.read< bool >()),
         _log(log) {
     
     _total_time = restart_reader.read< double >();
