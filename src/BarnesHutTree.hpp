@@ -67,12 +67,14 @@ public:
   BarnesHutTree(const CoordinateVector<double> &grid_dimensions,
                 const CoordinateVector<double> box_anchor, const double theta,
                 const size_t expected_cells = 0,
-                const std::array<bool, 3> periodicity = {false, false, false})
+                const std::array<bool, 3> periodicity = {false, false, false},
+                const double x_shear_shift = 0.0)
       : _grid_dimensions(grid_dimensions), _box_anchor(box_anchor),
         _theta2(theta * theta),
         _newton_G(PhysicalConstants::get_physical_constant(
             PHYSICALCONSTANT_NEWTON_CONSTANT)),
-        _periodicity(periodicity), _mean_density(0.0), _has_mass(false) {
+        _periodicity(periodicity), _x_shear_shift(x_shear_shift),
+        _mean_density(0.0), _has_mass(false) {
 
     _root_dimension = _grid_dimensions.max();
     _root_midpoint = _box_anchor + 0.5 * _grid_dimensions;
@@ -98,12 +100,14 @@ public:
 
   BarnesHutTree(const CoordinateVector<double> &grid_dimensions,
                 const CoordinateVector<double> box_anchor, const double theta,
-                const size_t expected_cells, const bool *periodicity)
+          const size_t expected_cells, const bool *periodicity,
+          const double x_shear_shift = 0.0)
       : BarnesHutTree(
             grid_dimensions, box_anchor, theta, expected_cells,
             periodicity
                 ? std::array<bool, 3>{periodicity[0], periodicity[1], periodicity[2]}
-                : std::array<bool, 3>{false, false, false}) {}
+          : std::array<bool, 3>{false, false, false},
+        x_shear_shift) {}
 
 
   template <typename SubGridCreatorType>
@@ -230,6 +234,7 @@ private:
   double _newton_G;
 
   std::array<bool, 3> _periodicity;
+  double _x_shear_shift;
   double _mean_density;
   bool _has_mass;
 
@@ -335,21 +340,8 @@ private:
     double gy = node.mid_y - py;
     double gz = node.mid_z - pz;
 
-    if (_periodicity[0]) {
-      const double Lx = _grid_dimensions.x();
-      rx -= Lx * std::round(rx / Lx);
-      gx -= Lx * std::round(gx / Lx);
-    }
-    if (_periodicity[1]) {
-      const double Ly = _grid_dimensions.y();
-      ry -= Ly * std::round(ry / Ly);
-      gy -= Ly * std::round(gy / Ly);
-    }
-    if (_periodicity[2]) {
-      const double Lz = _grid_dimensions.z();
-      rz -= Lz * std::round(rz / Lz);
-      gz -= Lz * std::round(gz / Lz);
-    }
+    wrap_periodic_displacement(rx, ry, rz);
+    wrap_periodic_displacement(gx, gy, gz);
 
     const double r2 = rx * rx + ry * ry + rz * rz;
     const bool is_leaf = (node.children.front() == -1);
@@ -381,6 +373,24 @@ private:
         compute_gravity_recursive(nodes, child, px, py, pz, cell_mass,
                                   softening2, total_potential, ax, ay, az);
       }
+    }
+  }
+
+  inline void wrap_periodic_displacement(double &dx, double &dy,
+                                         double &dz) const {
+    if (_periodicity[0]) {
+      const double Lx = _grid_dimensions.x();
+      const double x_images = std::round(dx / Lx);
+      dx -= Lx * x_images;
+      dy -= _x_shear_shift * x_images;
+    }
+    if (_periodicity[1]) {
+      const double Ly = _grid_dimensions.y();
+      dy -= Ly * std::round(dy / Ly);
+    }
+    if (_periodicity[2]) {
+      const double Lz = _grid_dimensions.z();
+      dz -= Lz * std::round(dz / Lz);
     }
   }
 

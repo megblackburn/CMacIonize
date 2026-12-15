@@ -1514,35 +1514,33 @@ public:
         const size_t this_igrid = igrid.post_increment();
         if (this_igrid < grid_creator->number_of_original_subgrids()) {
           HydroDensitySubGrid &subgrid = *grid_creator->get_subgrid(this_igrid);
-          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end(); ++it) {
+          for (auto it = subgrid.hydro_begin(); it != subgrid.hydro_end();
+               ++it) {
 
             double cell_mass = it.get_hydro_variables().get_conserved_mass();
-            double cell_z = std::abs(it.get_cell_midpoint()[2]);
+            double cell_z = std::abs(it.get_cell_midpoint()[2]); //mgb edit 11.11.2025
 
-            // only consider cells within 200 pc of the midplane for star formation
-            if (cell_z > 200. * unit_pc) {
+            if (cell_z > _scale_height_peak) { 
               cell_mass = 0.0;
             }
 
-            if (cell_mass > 0. && _scale_with_neutral) {
-              double x_H0 = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
-              if (x_H0 <= 0.5 || it.get_ionization_variables().get_temperature() >= 1.1e4) {
-                cell_mass = 0.0;
-              } else {
-                cell_mass *= x_H0;
-              }
+            if (_scale_with_neutral == true){
+              running_mass += it.get_ionization_variables().get_ionic_fraction(ION_H_n) * cell_mass; // if scale with neutral gas instead of ionised gas
+            } else {
+              running_mass += cell_mass;
             }
 
-            running_mass += cell_mass;
             double cell_weight = 0.;
-            if (cell_mass > 0.) {
-              double rho_eff = cell_mass / it.get_volume();
-              cell_weight = it.get_volume() * std::pow(std::max(0., rho_eff), _clustering_factor);
+            if (cell_mass > 0.){
+              cell_weight = it.get_volume() * std::pow(std::max(0., it.get_hydro_variables().get_primitives_density()), _clustering_factor);
             }
-
-            running_weight += cell_weight;
+            double neutral_fraction = it.get_ionization_variables().get_ionic_fraction(ION_H_n);
+            running_weight += cell_weight * neutral_fraction;
             cumulative_weight[i] = running_weight;
+
             i += 1;
+
+
           }
         }
       }

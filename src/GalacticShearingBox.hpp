@@ -204,6 +204,11 @@ public:
     return _enabled && _shearing_periodic_boundaries;
   }
 
+  inline double gravity_shear_shift(const Box<> &box,
+                                    const double time) const {
+    return shearing_periodic_boundaries() ? wrapped_shift(box, time) : 0.0;
+  }
+
   /**
    * @brief Check the geometrical requirements of the shearing remap.
    */
