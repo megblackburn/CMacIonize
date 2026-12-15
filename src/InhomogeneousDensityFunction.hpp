@@ -21,7 +21,7 @@
  *
  * @brief Inhomogeneous DensityFunction implementation.
  *
- * @author Bert Vandenbroucke (bv7@st-andrews.ac.uk)
+ * @author Meg Blackburn(mgb7@st-andrews.ac.uk)
  */
 #ifndef INHOMOGENEOUSDENSITYFUNCTION_HPP
 #define INHOMOGENEOUSDENSITYFUNCTION_HPP
